@@ -1,3 +1,17 @@
+// Only accept standalone assignment instructions in the user's reanalysis remark.
+export function remarkAssignee(remark: string): string | undefined {
+  const names = new Set<string>();
+  for (const part of remark.normalize("NFKC").split(/[\r\n;。,，]+/)) {
+    const line = part.trim();
+    if (!/^(?:请)?(?:指派人|指派给|开发负责人)/.test(line)) continue;
+    const match = /^(?:请)?(?:指派给\s*[:=]?|(?:指派人|开发负责人)\s*(?:[:=]|改为|改成|为|是))\s*(\p{Script=Han}{2,6}|[a-z][a-z0-9._-]{1,63})$/iu.exec(line);
+    if (!match || /^(?:x+|none|null|unknown|todo|待定|未指定|未指派|待确认|暂无|未知|未提供|未配置|不确定|不变|原指派人|自己|其他人)$/i.test(match[1]!)) return undefined;
+    if (/^.{2,}[或和及与].{2,}$/u.test(match[1]!)) return undefined;
+    names.add(match[1]!);
+  }
+  return names.size === 1 ? [...names][0] : undefined;
+}
+
 function platform(value = ""): string {
   const key = value.toLowerCase();
   if (key === "安卓") return "android";

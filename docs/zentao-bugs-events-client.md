@@ -58,7 +58,9 @@
 
 服务端在首次接收时保存独立模板快照。重试、重新分析、关联原单的人工分析沿用该快照，不叠加旧项目模板。全局模型和系统提示词仍按分析时配置读取。模板超过输入预算时分析失败，错误字段为 `template`。分析成功后可查看 `templateId` 和 `analysis.projectTemplateApplied`。
 
-服务端按模板设置标题前缀和优先级。指派人依次使用确认建单时的 `assignedTo`、提交时的 `assignedTo`、模板默认值。均为空时不从模型猜测，需在建单前指定。确认建单时可通过 `POST /submissions/{id}/confirm` 的 `create_bug` 操作传入新指派人，无需重新分析。
+服务端按模板设置标题前缀和优先级。指派人依次使用确认建单时的 `assignedTo`、重新分析备注中最近一次明确指定的人、提交时的 `assignedTo`、模板默认值。独立模板下均为空时不从模型猜测，需在建单前指定。确认建单时可通过 `POST /submissions/{id}/confirm` 的 `create_bug` 操作传入新指派人，无需重新分析。
+
+`reanalyze` 的 `remark` 可单独写一行「指派人：张三」「指派给 zhangsan」或「指派人改为李四」。明确指定后，服务端在 `analysis.assignedTo` 和 `editedAssignedTo` 回显，后续只补充步骤时保留该指派。多个指令互相冲突时不更新人工指派。
 
 ## 兼容旧客户端的项目选择
 

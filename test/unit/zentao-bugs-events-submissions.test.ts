@@ -496,6 +496,33 @@ describe("ZenTao log submissions", () => {
     await service.close();
   });
 
+  it("keeps an explicit reassignment across revisions and uses it for creation", async () => {
+    const repository = new InMemoryLogSubmissionRepository();
+    const service = new ZentaoBugSubmissionService(repository, {
+      analyze(_content, _fileName, context) {
+        if (context.userRemark) assert.equal(context.assignedTo, "张三");
+        return { ...analysis, assignedTo: "other" };
+      },
+    });
+    const id = "remark-assignee";
+    await service.submit({ ...input, submissionId: id });
+    await until(service, "analyzed", id);
+    for (const [revision, remark] of [[1, "指派给张三"], [2, "补充步骤"]] as const) {
+      const result = await service.confirm(id, { action: "reanalyze", requestId: "rev-" + revision,
+        analysisRevision: revision, remark });
+      assert.equal(result?.analysis?.assignedTo, "张三");
+      assert.equal(result?.editedAssignedTo, "张三");
+    }
+    const record = (await repository.read(id))!;
+    const resolver = { async resolveAssignee(name: string) {
+      assert.equal(name, "张三");
+      return { account: "zhangsan", name };
+    } };
+    assert.equal((await submissionBugRequest(record, "token", resolver)).assignedTo, "zhangsan");
+    assert.equal((await submissionBugRequest({ ...record, editedAssignedTo: "final" }, "token", resolver)).assignedTo, "final");
+    await service.close();
+  });
+
   it("reanalyzes with the client remark and advances the analysis revision", async () => {
     const contexts: Array<Parameters<LogAnalyzer["analyze"]>[2]> = [];
     const repository = new InMemoryLogSubmissionRepository();

@@ -5,6 +5,7 @@ import { AI_IMAGE_MEDIA_TYPES, MAX_AI_IMAGE_BYTES, MAX_AI_IMAGES, type AiImageMe
 import { DeterministicLogAnalyzer, sanitizeLogContent, type LogAnalyzer } from "./log-analysis.js";
 import { parseZentaoBugCreateInput } from "./payload.js";
 import { submissionBugRequest } from "./submission-bug.js";
+import { remarkAssignee } from "./prompt-assignee.js";
 import { InvalidLogSubmission, parseLogSubmission, parseLogSubmissionDecision } from "./submission-payload.js";
 import type { LogAnalysisDraft, LogAnalysisSnapshot, LogSubmissionNotifier, LogSubmissionOutcome, LogSubmissionRecord, LogSubmissionResult,
   LogSubmissionUserDirectory, ZentaoBugAttachment, ZentaoBugsClient, ZentaoBugSourceContext } from "./types.js";
@@ -188,7 +189,8 @@ export function analysisContext(record: LogSubmissionRecord, userRemark?: string
     ...(record.source.templateName ? { templateName: record.source.templateName } : {}),
     ...(record.ticketTemplate ? { ticketTemplate: record.ticketTemplate } : {}),
     ...(record.source.projectName ? { projectName: record.source.projectName } : {}),
-    ...(record.source.assignedTo ? { assignedTo: record.source.assignedTo } : {}),
+    ...((record.editedAssignedTo ?? record.source.assignedTo)
+      ? { assignedTo: record.editedAssignedTo ?? record.source.assignedTo } : {}),
     ...(record.prompt ? { prompt: record.prompt } : {}),
     ...(userRemark ? { userRemark } : {}),
     ...((previousAnalysis ?? record.previousAnalysis)
@@ -390,9 +392,10 @@ export class ZentaoBugSubmissionService {
     if (record.analysisRevision !== decision.analysisRevision) {
       throw new LogSubmissionDecisionConflict(submissionId, "revision_mismatch");
     }
+    const assignedTo = decision.action === "reanalyze" ? remarkAssignee(decision.remark ?? "") : decision.assignedTo;
     const next = this.tasks.prepare({ ...record, lastDecisionRequestId: decision.requestId,
       ...(decision.action === "reanalyze" ? { decisionStatus: "reanalyzing" as const } : {}),
-      ...(decision.assignedTo ? { editedAssignedTo: decision.assignedTo } : {}),
+      ...(assignedTo ? { editedAssignedTo: assignedTo } : {}),
       editedPrecondition: decision.editedPrecondition,
       ...(decision.editedSteps ? { editedSteps: decision.editedSteps } : {}),
       ...(decision.editedActualResult ? { editedActualResult: decision.editedActualResult } : {}),
@@ -533,9 +536,10 @@ export class ZentaoBugSubmissionService {
       return { status: "analyzed", decisionStatus: "created", outcome, error: undefined, failure: undefined };
     }
     const source = analysisInput(record);
-    const analysis = context.attempt.operation === "analyze" && record.analysis ? record.analysis : await this.analyzer.analyze(source.content, source.fileName,
+    const draft = context.attempt.operation === "analyze" && record.analysis ? record.analysis : await this.analyzer.analyze(source.content, source.fileName,
       analysisContext(record, payload.remark, context.attempt.operation === "reanalyze" && record.analysis
         ? analysisSnapshot(record.analysis) : undefined), signal);
+    const analysis = record.editedAssignedTo ? { ...draft, assignedTo: record.editedAssignedTo } : draft;
     await context.update({ analysis });
     if (record.echo !== false) {
       const pending = this.pendingAnalysis(record, context.attempt.operation === "reanalyze" ? (record.analysisRevision ?? 0) + 1 : 1, analysis);

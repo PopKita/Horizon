@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { IrisSettingsService } from "../../src/ai-settings/iris-service.js";
 import { MemoryIrisRepository } from "../../src/ai-settings/iris-repository.js";
 import { defaultIrisPrompts } from "../../src/ai-settings/iris-prompts.js";
-import { promptAssignee } from "../../src/zentao-bugs-events/prompt-assignee.js";
+import { promptAssignee, remarkAssignee } from "../../src/zentao-bugs-events/prompt-assignee.js";
 import { mask } from "../../src/zentao-bugs-events/iris-history.js";
 import { productKeys } from "../../src/zentao-bugs-events/client.js";
 import { AiLogAnalyzer } from "../../src/zentao-bugs-events/ai-log-analysis.js";
@@ -11,6 +11,16 @@ import { ChatCompletionsAdapter } from "../../src/ai/adapters/chat-completions.j
 import { ResponsesAdapter } from "../../src/ai/adapters/responses.js";
 import { createAiModule } from "../../src/ai/module.js";
 import { aiConfig, aiResponse } from "../helpers/ai-fixture.js";
+
+it("accepts only unambiguous assignment instructions in reanalysis remarks", () => {
+  for (const line of ["指派人：张三", "指派给张三", "指派人改为张三", "开发负责人是张三"]) {
+    assert.equal(remarkAssignee("补充步骤，" + line + "。"), "张三");
+  }
+  assert.equal(remarkAssignee("请指派给 zhang.san_1"), "zhang.san_1");
+  for (const line of ["日志提到张三", "不要指派给张三", "指派人：待定", "指派给张三\n指派给李四", "指派给张三或李四"]) {
+    assert.equal(remarkAssignee(line), undefined);
+  }
+});
 
 it("reads built-in prompts from old settings and rejects empty replacements", async () => {
   const repository = new MemoryIrisRepository();
