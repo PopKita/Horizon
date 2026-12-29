@@ -57,8 +57,9 @@ const vite = await createViteServer({ server: { middlewareMode: true, hmr: { ser
 server.on("request", (request, response) => {
   const path = new URL(request.url || "/", "http://localhost").pathname;
   if (path.startsWith("/api/") || path === "/health") { backend.emit("request", request, response); return; }
-  if (path === "/management" || path === "/management/") {
-    void readFile("frontend/index.html", "utf8").then(html => vite.transformIndexHtml(request.url!, html)).then(html => {
+  const casesPreview = path === "/management/cases-preview";
+  if (casesPreview || path === "/management" || path === "/management/") {
+    void readFile("frontend/index.html", "utf8").then(html => vite.transformIndexHtml(request.url!, casesPreview ? html.replace("/main.tsx", "/features/cases/preview.tsx") : html)).then(html => {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" }); response.end(html);
     }).catch(() => { response.writeHead(500); response.end("Frontend development build failed"); });
     return;

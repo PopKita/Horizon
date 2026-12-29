@@ -7,6 +7,8 @@
 .platform-main { min-width: 0; padding: 0 32px 48px; outline: none; }
 .platform-topbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; min-height: 96px; padding: 24px 0; margin-bottom: 8px; }
 .platform-breadcrumb { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.platform-breadcrumb:has(.cases-project-slot:not([hidden])) { min-width: 0; max-width: 100%; position: relative; }
+.cases-project-slot { min-width: 0; }
 .platform-breadcrumb strong { color: var(--ink); font-size: 14px; font-weight: 500; }
 .platform-toolbar, .platform-task-actions, .platform-personal-actions { display: flex; align-items: center; gap: 8px; }
 .platform-toolbar { --platform-control-height: 44px; --platform-control-radius: 8px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; max-width: 100%; }

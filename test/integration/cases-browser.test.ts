@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { it } from "node:test";
+import { chromium, type Page } from "playwright-core";
+import { fulfillAuthenticatedFrontend } from "../helpers/frontend-route.js";
+import { releaseFlowHttp } from "../helpers/release-flow-http.js";
+
+const executablePath = [chromium.executablePath(), "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/chromium"].find(existsSync);
+
+async function withCases(run: (page: Page, app: Awaited<ReturnType<typeof releaseFlowHttp>>) => Promise<void>, insecure = false) {
+  const app = await releaseFlowHttp();
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+    page.setDefaultTimeout(6000);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/*", async route => {
+      if (await fulfillAuthenticatedFrontend(route)) return;
+      if (!insecure) return route.continue();
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/api/v1/management/board") return route.fulfill({ json: await app.json(pathname) });
+      await route.fulfill({ status: 204 });
+    });
+    await page.goto((insecure ? "http://platform.test" : app.base) + "/management#cases", { waitUntil: "domcontentloaded" });
+    if (insecure) assert.equal(await page.evaluate(() => isSecureContext), false);
+    await page.locator("#trail").waitFor();
+    await run(page, app);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+}
+
+interface Plan {
+  planId: string;
+  configuration: { target: string; chain: boolean };
+  tasks: { taskId: string; version: number; mode: string; steps: unknown[] }[];
+  excluded: { reason: string }[];
+}
+
+async function exportPlan(page: Page): Promise<Plan> {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "导出 AI 任务" }).click()]);
+  return JSON.parse(await readFile(await download.path(), "utf8"));
+}
+
+it("preserves manual execution and opens the retry plan on plain HTTP", { skip: !executablePath }, async () => {
+  await withCases(async page => {
+    await page.locator("#trigger").click();
+    await page.locator("#parents").getByText("Studio", { exact: true }).click();
+    await page.locator("#bulk").click();
+    const csv = "用例标题,所属模块,操作步骤,预期结果,执行方式\n手动清理,示例,删除示例,已移除,人工\n复核清理,示例,删除数据,已移除,AI";
+    await page.locator("#sourceFile").setInputFiles({ name: "cases.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    await page.locator("#publish").selectOption("ready");
+    await page.locator("#commit").click();
+    for (const title of ["手动清理", "复核清理"]) await page.locator("#rows tr").filter({ hasText: title }).locator("input").click();
+    await page.locator("#add").click();
+    await page.locator("#panel [name=title]").fill("清理测试");
+    await page.locator("#panel .blue").click();
+    await page.locator("#board tr").filter({ hasText: "清理测试" }).getByText("创建计划").click();
+    await page.locator("#panel .blue").click();
+    await page.getByText("串行演练", { exact: false }).click();
+    await page.getByText("创建复跑计划").click();
+    await page.locator("#board .agentHead").filter({ hasText: "复跑" }).waitFor();
+    await page.getByText("复核运行范围").click();
+    assert.equal(await page.locator("#panel input[name=approve]").count(), 1);
+    await page.locator("#panel input[name=approve]").check();
+    await page.getByText("确认所选").click();
+    const plan = await exportPlan(page);
+    assert.deepEqual(plan.tasks.map(task => task.mode), ["AI"]);
+    assert.deepEqual(plan.excluded.map(item => item.reason), ["仅人工执行"]);
+  }, true);
+});
+
+it("commits configuration atomically and validates chained reports before writing mobile records", { skip: !executablePath }, async () => {
+  await withCases(async page => {
+    await page.locator("#tabs").getByText("AI 执行").click();
+    await page.getByText("查看计划", { exact: true }).click();
+    const before = await exportPlan(page);
+    await page.locator(".quick").getByText("环境与设备", { exact: false }).click();
+    await page.locator("input[name=target]").fill("changed.invalid");
+    await page.locator("input[name=account]").fill("   ");
+    await page.getByText("保存配置").click();
+    await page.locator("#panel .warn").filter({ hasText: "空格" }).waitFor();
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await exportPlan(page), before);
+    await page.locator(".quick").getByText("依赖与清理", { exact: false }).click();
+    await page.locator("input[name=chain]").check();
+    await page.getByText("保存配置").click();
+    const plan = await exportPlan(page);
+    assert.notEqual(plan.planId, before.planId);
+    assert.equal(plan.configuration.chain, true);
+    await page.getByText("导入执行结果").click();
+    const upload = async (blocked: boolean) => {
+      const results = plan.tasks.map((task, i) => ({
+        taskId: task.taskId, caseVersion: task.version, result: i === 0 ? "失败" : blocked ? "阻塞" : "通过",
+        observations: task.steps.map(() => "已检查"), note: i === 0 ? "未完成" : "前置失败",
+      })).reverse();
+      await page.locator("#reportFile").setInputFiles({
+        name: blocked ? "valid.json" : "conflict.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ planId: plan.planId, results })),
+      });
+    };
+    await upload(false);
+    await page.locator("#panel .warn").filter({ hasText: "前置用例未通过" }).waitFor();
+    assert.ok(await page.locator("#applyReport").isDisabled());
+    await upload(true);
+    await page.locator("#applyReport").click();
+    await page.locator("#tabs").getByText("执行记录").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.locator("#board tbody tr").count(), plan.tasks.length);
+    const labels = await page.locator("#board tbody tr:first-child td").evaluateAll(cells => cells.map(cell => cell.getAttribute("data-label")));
+    assert.deepEqual(labels, ["归属", "时间", "计划", "用例", "平台", "来源", "结果", "证据"]);
+  });
+});
+
+it("updates the project picker by ID without losing the active editor", { skip: !executablePath }, async () => {
+  await withCases(async (page, app) => {
+    await page.locator(".platform-sync-status[data-state=live]").waitFor();
+    await page.locator("#trigger").click();
+    await page.locator("#parents").getByText("Neewer Home", { exact: true }).click();
+    await page.locator("#action").click();
+    const title = page.locator("#panel input[name=title]");
+    await title.fill("保留草稿");
+    await app.json("/api/v1/management/projects/" + app.project.id, "PATCH", { name: "Home 2" });
+    await page.locator("#trail").filter({ hasText: "Home 2" }).waitFor();
+    assert.equal(await title.inputValue(), "保留草稿");
+    await page.keyboard.press("Escape");
+    const project = await app.json<{ id: string }>("/api/v1/management/projects", "POST", { name: "临时项目", owner: "QA", business: "app" }, "root", 201);
+    await page.locator("#trigger").click();
+    const added = page.locator("#parents").getByText("临时项目", { exact: true });
+    await added.waitFor();
+    await app.json("/api/v1/management/projects/" + project.id, "DELETE");
+    await added.waitFor({ state: "detached" });
+    assert.equal(await page.locator("#trail").textContent(), "Home 2");
+  });
+});
+
+it("keeps case filters and unsaved steps across drawer dismissal, and makes mixed selections explicit", { skip: !executablePath }, async () => {
+  await withCases(async page => {
+    await page.locator("#openFilters").click();
+    await page.locator("#priority").selectOption("P0");
+    await page.locator("#openFilters").click();
+    assert.match(await page.locator(".activeFilters").innerText(), /P0/);
+    const row = page.locator("#rows tr").filter({ hasText: "Q7-103" });
+    await row.locator(".case-name").click();
+    await page.locator("#plusStep").click();
+    await page.getByLabel("步骤 2 操作", { exact: true }).fill("打开详情");
+    await page.getByLabel("步骤 2 预期结果", { exact: true }).fill("显示单号");
+    const pairs = page.locator("#pairs .pair");
+    await pairs.last().getByText("上移").click();
+    await pairs.first().getByText("复制").click();
+    await pairs.first().getByText("删除").click();
+    await page.getByText("撤销删除").click();
+    assert.equal(await pairs.count(), 3);
+    await pairs.first().getByText("删除").click();
+    await page.keyboard.press("Escape");
+    await page.getByText("继续编辑").click();
+    assert.equal(await page.getByLabel("步骤 1 操作", { exact: true }).inputValue(), "打开详情");
+    await page.locator(".caseBar .blue").click();
+    assert.equal(await page.locator("#priority").inputValue(), "P0");
+    assert.match(await row.innerText(), /v3/);
+    await page.locator(".activeFilters button").click();
+    await page.locator("#selectPage").check();
+    assert.equal(await page.locator("#add").isDisabled(), true);
+    await page.getByText("仅保留可用项").click();
+    assert.equal(await page.locator("#add").isEnabled(), true);
+    assert.equal(await page.locator("#rows input:checked").count(), 7);
+    await page.locator("#clearSelection").click();
+    await page.locator("#q").fill("采购单提交审批");
+    await row.locator(".case-name").click();
+    await page.locator("#panel input[name=title]").fill("订单审批变更");
+    await page.locator(".caseBar .blue").click();
+    await page.getByText("定位用例", { exact: true }).click();
+    assert.match(await row.innerText(), /订单审批变更/);
+  });
+});

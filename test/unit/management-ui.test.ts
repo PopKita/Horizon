@@ -61,7 +61,7 @@ it("maps management links to registered pages, including reserved module entries
   assert.equal(resolvePage({ hash: "#home", search: "?view=settings" }), "home");
   for (const hash of ["#tasks", "#overview", "#execution", "#evidence", "#projects"]) assert.equal(resolvePage({ hash, search: "" }), "tasks");
   assert.equal(resolvePage({ hash: "#settings", search: "" }), "settings");
-  for (const page of ["qa", "reports", "plants", "assets"] as const) assert.equal(resolvePage({ hash: `#${page}?id=example`, search: "" }), page);
+  for (const page of ["cases", "qa", "reports", "plants", "assets"] as const) assert.equal(resolvePage({ hash: `#${page}?id=example`, search: "" }), page);
   assert.equal(resolvePage({ hash: "#weekly", search: "" }), "home");
   assert.equal(modules.some(module => module.id === "weekly"), false);
   assert.equal(new Set(modules.map(module => module.id)).size, modules.length);

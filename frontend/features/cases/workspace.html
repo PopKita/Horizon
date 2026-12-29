@@ -1,0 +1,18 @@
+<main><div id="hub">
+<button id="trigger" aria-expanded="false" aria-controls="picker" title="切换或新建项目、子项目" data-click="toggleHub()"><span id="mark"></span><strong id="trail"></strong><span data-ico="down"></span></button>
+<div id="picker" hidden>
+<div class="pane"><div class="pane-heading"><strong>项目</strong><button type="button" id="newProject" data-click="newProject()" title="新建项目" aria-label="新建项目">+</button></div><div id="parents"></div></div>
+<div class="pane"><div class="pane-heading"><strong>子项目</strong><button type="button" id="newChild" data-click="newChild()" title="新建子项目" aria-label="新建子项目">+</button></div><div id="branches"></div></div>
+</div></div><div hidden><select id="project" aria-label="当前项目" data-change="switchProject()"><option>Studio</option><option>Control Center</option><option selected>ERPQ7</option></select><select hidden id="child" data-change="changeScope()"></select></div>
+<div class="case-heading"><header><h1 id="heading">测试管理</h1><span id="total"></span><small style="font-weight:400">本地预览 · 刷新后重置</small><span class="space"></span><button id="bulk" data-click="importCases()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg> 导入用例</button><button class="blue" id="action">＋ 新建用例</button></header>
+<div id="hint" aria-hidden="true"></div><nav id="tabs"></nav></div><section id="board"></section><div hidden id="receipt"></div><section id="library"><article><strong>用例目录</strong><button data-click="folder()" style="float:right;width:auto;margin:0;padding:0 6px" title="新建目录">＋</button><hr style="border:1px solid #f2f5fa;margin:18px 0"><div id="tree"></div></article>
+<div class="case-list">
+<nav class="case-tools" aria-label="用例工具">
+  <input id="q" type="search" aria-label="搜索用例" placeholder="搜索用例" title="支持搜索编号、标题、模块或需求" data-input="render()">
+  <button id="openFilters" aria-expanded="false" aria-controls="filters"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h18M6 12h12M9 18h6"/></svg> 筛选<span id="filterCount"></span></button>
+  <button id="exportList" data-click="exportCases()">导出 JSON</button>
+</nav>
+<div id="filters" hidden><select id="moduleFilter" aria-label="所属模块" data-change="render()"></select><select id="req" aria-label="筛选关联需求" data-change="render()"></select><select id="priority" aria-label="优先级" data-change="render()"><option value="">全部优先级</option><option>P0</option><option>P1</option><option>P2</option><option>P3</option></select><select id="stateFilter" aria-label="用例状态" data-change="resetSelection()"><option value="">全部状态</option><option>草稿</option><option>待评审</option><option>可用</option><option>已废弃</option><option>回收站</option></select><select id="modeFilter" aria-label="执行方式" data-change="resetSelection()"><option value="">全部执行方式</option><option value="AI">AI 自动执行</option><option value="复核">AI 执行前确认</option><option value="人工">人工执行</option></select><button id="clearFilters">清除筛选</button></div>
+<div id="batchBar" hidden><span id="selectionCount"></span><button id="clearSelection">取消选择</button><span class="space"></span><button hidden id="promote" data-click="batchReady()">批量转可用</button><button id="add" data-click="selectedSuite()">创建套件</button></div>
+<table><thead><tr><th><input type="checkbox" id="selectPage" aria-label="选择当前筛选结果"></th><th>编号</th><th>用例标题</th><th>所属模块</th><th>关联需求</th><th>优先级</th><th>维护人</th><th>用例状态</th><th>执行方式</th></tr></thead><tbody id="rows"></tbody></table>
+<footer><small id="count"></small><span class="space"></span><small>勾选可用用例可创建套件</small></footer></div></section></main><dialog id="panel"></dialog>

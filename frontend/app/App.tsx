@@ -1,7 +1,8 @@
 import { PLATFORM_BRAND } from "../../src/branding.js";
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { HomePage } from "../features/home/HomePage.js";
 const TestingWorkspace = lazy(() => import("../features/testing/TestingWorkspace.js").then(module => ({ default: module.TestingWorkspace })));
+const CasesPage = lazy(() => import("../features/cases/CasesPage.js"));
 const IrisPage = lazy(() => import("../features/iris/IrisPage.js"));
 const QaPage = lazy(() => import("../features/reports/QaPage.js").then(module => ({ default: module.QaPage })));
 const ReleaseReportPage = lazy(() => import("../features/reports/ReleaseReportPage.js").then(module => ({ default: module.ReleaseReportPage })));
@@ -53,6 +54,7 @@ function PlatformApp() {
   const [modulePaths, setModulePaths] = useState<Record<string, string>>(() => ({
     [initialPage]: assetOnly ? "#assets" : location.hash,
   }));
+  const projectSlot = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [visited, setVisited] = useState(() => new Set([initialPage]));
   const [store] = useState(createBoardStore);
@@ -97,7 +99,7 @@ function PlatformApp() {
     <PlatformSidebar page={page} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} permissions={auth.permissions} paths={modulePaths} onDenied={message => notify(message, true)} />
     <main className="platform-main" id="platform-content" tabIndex={-1}>
       <header className="platform-topbar">
-        <div className="platform-breadcrumb"><span>{PLATFORM_BRAND.name}</span><span aria-hidden="true">/</span><strong>{current.title}</strong></div>
+        <div className="platform-breadcrumb"><span>{PLATFORM_BRAND.name}</span><span aria-hidden="true">/</span><strong>{current.title}</strong><div className="cases-project-slot" ref={projectSlot} hidden={page !== "cases" || locked} /></div>
         <div className="platform-toolbar">
           {!assetOnly && <><button className="platform-sync-status" type="button" data-state={orderPending ? "order" : sync} disabled={!orderPending || loading} title={orderPending ? "任务列表有变化，点击更新当前页" : `${syncLabel}：自动同步保留当前页面和未保存内容`} aria-label={orderPending ? "应用列表更新" : syncLabel} onClick={() => void refresh()}><i aria-hidden="true" /><span>{orderPending ? "更新列表" : syncLabel}</span></button>
           <div className="platform-task-actions" hidden={locked || !["tasks", "settings"].includes(page) || !board}>
@@ -107,8 +109,9 @@ function PlatformApp() {
           <div className="platform-personal-actions">{!assetOnly && <><SignoffInbox board={board} /><ThemePicker /></>}<AccountMenu onChangePassword={() => setPasswordOpen(true)} /></div>
         </div>
       </header>
-      {["home", "tasks", "settings"].includes(page) && <>{error && !board && <div className="platform-error" role="alert"><h1>暂时无法读取工作空间</h1><p>{error}</p><button className="platform-button" onClick={() => void store.refresh().catch(() => {})}>重试</button></div>}{!board && !error && <div className="platform-loading" role="status">正在读取业务数据…</div>}</>}
+      {["home", "tasks", "settings", "cases"].includes(page) && <>{error && !board && <div className="platform-error" role="alert"><h1>暂时无法读取工作空间</h1><p>{error}</p><button className="platform-button" onClick={() => void store.refresh().catch(() => {})}>重试</button></div>}{!board && !error && <div className="platform-loading" role="status">正在读取业务数据…</div>}</>}
       {locked ? <PermissionLocked title={`${current.title}暂不可用`} description={page === "settings" ? settingsLockMessage : undefined} /> : <>{board && <><div hidden={page !== "home"}><HomePage board={board} modulePaths={modulePaths} /></div>{(visited.has("tasks") || visited.has("settings")) && <Suspense fallback={<div className="platform-loading" role="status">正在载入业务视图…</div>}><TestingWorkspace board={board} view={page} store={store} linkedTaskId={linkedTaskId} consumeLinkedTask={consumeLinkedTask} newTaskOpen={newTaskOpen} closeNewTask={() => setNewTaskOpen(false)} /></Suspense>}</>}
+      {visited.has("cases") && board && auth.permissions.includes("management:read") && <div hidden={page !== "cases"}><Suspense fallback={<p role="status">正在载入测试管理…</p>}><CasesPage projects={board.projects} projectSlot={projectSlot} /></Suspense></div>}
       {visited.has("iris") && auth.user && <div hidden={page !== "iris"}><Suspense fallback={<p role="status">正在载入 Iris 配置…</p>}><IrisPage account={auth.user.id} projects={board?.projects} /></Suspense></div>}
       {visited.has("qa") && auth.permissions.includes("report:read") && <div hidden={page !== "qa"}><Suspense fallback={<p role="status">正在载入日报…</p>}><QaPage active={page === "qa"} /></Suspense></div>}
       {visited.has("reports") && auth.permissions.includes("report:read") && <div hidden={page !== "reports"}><Suspense fallback={<p role="status">正在载入报告…</p>}><ReleaseReportPage /></Suspense></div>}
