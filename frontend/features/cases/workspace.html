@@ -3,7 +3,7 @@
 <div id="picker" hidden>
 <div class="pane"><div class="pane-heading"><strong>项目</strong><button type="button" id="newProject" data-click="newProject()" title="新建项目" aria-label="新建项目">+</button></div><div id="parents"></div></div>
 <div class="pane"><div class="pane-heading"><strong>子项目</strong><button type="button" id="newChild" data-click="newChild()" title="新建子项目" aria-label="新建子项目">+</button></div><div id="branches"></div></div>
-</div></div><div hidden><select id="project" aria-label="当前项目" data-change="switchProject()"><option>Studio</option><option>Control Center</option><option selected>ERPQ7</option></select><select hidden id="child" data-change="changeScope()"></select></div>
+</div></div><div hidden><select id="project" aria-label="当前项目" data-change="switchProject()"></select><select hidden id="child" data-change="changeScope()"></select></div>
 <div class="case-heading"><header><h1 id="heading">测试管理</h1><span id="total"></span><small style="font-weight:400">本地预览 · 刷新后重置</small><span class="space"></span><button id="bulk" data-click="importCases()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg> 导入用例</button><button class="blue" id="action">＋ 新建用例</button></header>
 <div id="hint" aria-hidden="true"></div><nav id="tabs"></nav></div><section id="board"></section><div hidden id="receipt"></div><section id="library"><article><strong>用例目录</strong><button data-click="folder()" style="float:right;width:auto;margin:0;padding:0 6px" title="新建目录">＋</button><hr style="border:1px solid #f2f5fa;margin:18px 0"><div id="tree"></div></article>
 <div class="case-list">

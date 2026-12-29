@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { build } from "vite";
 import { it } from "node:test";
 import { chromium, type Page } from "playwright-core";
 import { fulfillAuthenticatedFrontend } from "../helpers/frontend-route.js";
@@ -8,7 +9,20 @@ import { releaseFlowHttp } from "../helpers/release-flow-http.js";
 
 const executablePath = [chromium.executablePath(), "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/chromium"].find(existsSync);
 
-async function withCases(run: (page: Page, app: Awaited<ReturnType<typeof releaseFlowHttp>>) => Promise<void>, insecure = false) {
+// Build fixtures in memory so they never replace the production assets.
+async function buildExamples() {
+  const result = await build({ mode: "cases-test", logLevel: "error", build: { write: false } });
+  const files = new Map<string, string | Uint8Array>();
+  for (const output of Array.isArray(result) ? result : [result]) {
+    if (!("output" in output)) throw new Error("Expected a single build");
+    for (const file of output.output) files.set("/management/" + file.fileName, file.type === "chunk" ? file.code : file.source);
+  }
+  return files;
+}
+let examples: ReturnType<typeof buildExamples> | undefined;
+
+async function withCases(run: (page: Page, app: Awaited<ReturnType<typeof releaseFlowHttp>>) => Promise<void>, insecure = false, production = false) {
+  const files = production ? undefined : await (examples ??= buildExamples());
   const app = await releaseFlowHttp();
   const browser = await chromium.launch({ executablePath, headless: true });
   try {
@@ -17,6 +31,12 @@ async function withCases(run: (page: Page, app: Awaited<ReturnType<typeof releas
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/*", async route => {
+      const path = new URL(route.request().url()).pathname;
+      const body = files?.get(path === "/management" ? "/management/index.html" : path);
+      if (body !== undefined) {
+        await route.fulfill({ body: typeof body === "string" ? body : Buffer.from(body), contentType: path === "/management" ? "text/html; charset=utf-8" : path.endsWith(".css") ? "text/css" : "text/javascript" });
+        return;
+      }
       if (await fulfillAuthenticatedFrontend(route)) return;
       if (!insecure) return route.continue();
       const { pathname } = new URL(route.request().url());
@@ -118,6 +138,9 @@ it("commits configuration atomically and validates chained reports before writin
 it("updates the project picker by ID without losing the active editor", { skip: !executablePath }, async () => {
   await withCases(async (page, app) => {
     await page.locator(".platform-sync-status[data-state=live]").waitFor();
+    assert.equal(await page.locator("#trail").textContent(), "Neewer Home");
+    assert.equal(await page.locator("#parents button").count(), 1);
+    assert.equal(await page.locator("#rows input").count(), 0);
     await page.locator("#trigger").click();
     await page.locator("#parents").getByText("Neewer Home", { exact: true }).click();
     await page.locator("#action").click();
@@ -134,7 +157,7 @@ it("updates the project picker by ID without losing the active editor", { skip: 
     await app.json("/api/v1/management/projects/" + project.id, "DELETE");
     await added.waitFor({ state: "detached" });
     assert.equal(await page.locator("#trail").textContent(), "Home 2");
-  });
+  }, false, true);
 });
 
 it("keeps case filters and unsaved steps across drawer dismissal, and makes mixed selections explicit", { skip: !executablePath }, async () => {

@@ -8,6 +8,10 @@ export function mountCases(host, projectSlot) {
  root.innerHTML = "<style>"+styles+"</style>"+template;
  const { hub, trigger, mark, trail, picker, parents, branches, project, child, heading, total, bulk, action, hint, tabs, board, receipt, library, tree, moduleFilter, req, q, priority, stateFilter, modeFilter, promote, add, rows, count, panel } = Object.fromEntries(Array.from(root.querySelectorAll("[id]"), node=>[node.id,node]));
 
+const examples = import.meta.env.MODE === "cases-test" || (import.meta.env.DEV && location.pathname === "/management/cases-preview")
+const projects=[]
+let erp
+if (examples) {
 const studioGroups=['全部用例','设备连接','灯光控制','场景预设'],studioData=[
 [1,'首次配对并连接设备','P0','林悦','设备处于配对模式，蓝牙权限已开启','扫描附近设备并选择目标灯具','设备显示已连接，可进入控制页'],
 [1,'断开蓝牙后恢复连接','P0','周航','已连接灯具','关闭蓝牙，再开启并点击重连','连接恢复，设备列表无重复项'],
@@ -15,13 +19,13 @@ const studioGroups=['全部用例','设备连接','灯光控制','场景预设']
 [2,'切换色温后同步设备状态','P1','陈晨','设备支持双色温','设置为 5600 K','灯具与应用均显示 5600 K'],
 [3,'保存并重新载入场景','P1','周航','已添加两盏灯','保存场景，修改亮度后重新载入','两盏灯恢复保存时的亮度'],
 [3,'同名场景保存提示','P2','陈晨','已存在同名场景','输入相同名称并保存','提示名称重复',true]]
-const projects=[
+projects.push(
 {prefix:'ST-',version:'3.2',groups:studioGroups,data:studioData,needs:['ST-R01 蓝牙配对','ST-R02 断线恢复','ST-R03 亮度和色温','ST-R04 场景管理'],links:[[0],[0,1],[2],[2],[3],[]],added:new Set()},
 {prefix:'CC-',version:'2.0',groups:['全部用例','设备管理','快捷操作'],data:[
 [1,'USB 热插拔识别','P0','林悦','客户端已打开','插入 USB 设备','自动显示设备信息'],
 [2,'保存快捷键配置','P1','陈晨','已选择设备','绑定快捷键后重启','快捷键仍生效'],
-[2,'重复快捷键冲突提示','P2','周航','已有绑定','再次绑定同一按键','提示冲突',true]],needs:['CC-R01 USB 设备识别','CC-R02 自定义快捷键'],links:[[0],[1],[]],added:new Set()}]
-const erp={prefix:'Q7-',version:'3.5',added:new Set(),children:['公共用例','采购管理','销售管理','库存管理'],groups:['全部用例','登录与权限','采购订单','采购入库','销售订单','销售退货','库存查询','库存调拨'],owners:[0,0,1,1,2,2,3,3],dirs:[-1,0,1,1,2,2,3,3],needs:['Q7-R01 统一身份校验','Q7-R02 采购审批','Q7-R03 订单履约','Q7-R04 仓库调拨'],links:[[0],[0],[1],[1],[2],[2],[3],[3]],data:[
+[2,'重复快捷键冲突提示','P2','周航','已有绑定','再次绑定同一按键','提示冲突',true]],needs:['CC-R01 USB 设备识别','CC-R02 自定义快捷键'],links:[[0],[1],[]],added:new Set()})
+erp={prefix:'Q7-',version:'3.5',added:new Set(),children:['公共用例','采购管理','销售管理','库存管理'],groups:['全部用例','登录与权限','采购订单','采购入库','销售订单','销售退货','库存查询','库存调拨'],owners:[0,0,1,1,2,2,3,3],dirs:[-1,0,1,1,2,2,3,3],needs:['Q7-R01 统一身份校验','Q7-R02 采购审批','Q7-R03 订单履约','Q7-R04 仓库调拨'],links:[[0],[0],[1],[1],[2],[2],[3],[3]],data:[
 [1,'账号密码登录','P0','林悦','账号已启用','输入正确的账号和密码','进入工作台'],
 [1,'会话超时后重新认证','P1','林悦','登录会话已失效','打开业务单据','要求重新登录'],
 [2,'采购单提交审批','P0','周航','已填写供应商和明细','提交采购单','状态变更为待审核'],
@@ -32,6 +36,9 @@ const erp={prefix:'Q7-',version:'3.5',added:new Set(),children:['公共用例','
 [7,'跨仓调拨数量守恒','P0','王宁','A 仓有 10 件，B 仓为空','完成 3 件调拨','A 仓 7 件，B 仓 3 件']]}
 projects.push(erp)
 ;[['蓝牙配对','连接恢复','亮度控制','色温控制','场景存储','场景存储'],['设备识别','快捷键','快捷键'],['身份认证','会话管理','审批流程','收货登记','发货校验','售后服务','库存检索','仓间调拨']].forEach((names,j)=>projects[j].data.forEach((d,i)=>d[8]=names[i]))
+project.replaceChildren(...["Studio","Control Center","ERPQ7"].map(name=>new Option(name,name)))
+project.selectedIndex=2
+}
 function moduleNames(at){
  return [...new Set(data.filter((d,i)=>visible(own(i),at)).map(d=>d[8]))]
 }
@@ -514,6 +521,7 @@ const join=(list,fn)=>list.map(fn).join('')
 const btn=(name,code)=>'<button data-click="'+code+'">'+name+'</button>'
 const idOf=i=>prefix+(101+i)
 const check=(key,i,label,on)=>'<label><input type="checkbox" name="'+key+'" value="'+i+'" '+(on?'checked':'')+'>'+esc(label)+'</label>'
+if (examples) {
 for(const item of projects){
  item.info=item.needs.map(n=>({ver:item.version,owner:'林悦',body:n.split(' ')[1],criteria:'',task:''}))
  item.suites=[{name:'核心冒烟测试',ids:[0,1]},{name:'专项回归',ids:item.data.map((_,i)=>i).filter(i=>i&&!item.data[i][7])}]
@@ -521,6 +529,7 @@ for(const item of projects){
 }
 erp.info.forEach((x,i)=>x.scope=i)
 erp.suites=erp.children.map((n,i)=>({name:i?n+'回归':'公共登录验证',scope:i,ids:i?[0,i*2,i*2+1]:[0,1]}))
+}
 function show(i){
  receipt.hidden=true;pageIndex=i;updateDraftNotice();bulk.hidden=i!==1;syncNav()
  tabs.innerHTML=join(titles,(t,k)=>'<button class="'+(k===i?'on':'')+'" data-click="show('+k+')">'+t+'</button>')
@@ -951,6 +960,7 @@ function importCases(){
   receipt.hidden=false
  }
 }
+if (examples) {
 switchProject()
 erp.data[4][9]={...meta(erp.data[4]),mode:'复核'}
 erp.data[5][9]={...meta(erp.data[5]),mode:'人工'}
@@ -962,6 +972,7 @@ erp.data[2][11]=[{snap:auditSnapshot(2),action:'编辑用例',actor:'周航',tim
 addPlan({scope:-1,title:'ERPQ7 · 核心链路回归',round:'示例计划',env:'集成测试',build:'3.5-test.1',ver:'3.5',owner:'林悦',task:'',suites:current.suites.slice(0,2).map(s=>s.name),items:[0,1,2,3].map(i=>snapshot(i,'Chrome'))})
 projects.forEach((item, i) => { item.name = project.options[i].value; });
 show(1);
+}
 
 // Keep local examples and drafts separate from similarly named board projects.
 function updateProjects(catalog) {
@@ -974,7 +985,7 @@ function updateProjects(catalog) {
   return item;
  });
  // Never redirect an open editor or a running simulation into a different project.
- if (current.catalogId && !updated.includes(current) && (panel.open || current.plans.includes(activeRun))) {
+ if (current?.catalogId && !updated.includes(current) && (panel.open || current.plans.includes(activeRun))) {
   delete current.catalogId;
   current.name += "（本地副本）";
   local.push(current);
@@ -986,7 +997,7 @@ function updateProjects(catalog) {
   return new Option(name, name);
  }));
  const index = projects.indexOf(current);
- project.selectedIndex = index < 0 ? projects.indexOf(erp) : index;
+ project.selectedIndex = index < 0 ? Math.max(0, projects.indexOf(erp)) : index;
  if (index < 0) switchProject();
  else syncNav();
 }
