@@ -643,8 +643,9 @@ describe("task detail browser behavior", { skip: !executablePath }, () => {
       await page.locator("#test-plan-attachment").setInputFiles([
         { name: "测试计划.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("plan") },
         { name: "回归用例.xmind", mimeType: "application/octet-stream", buffer: Buffer.from("cases") },
+        { name: "测试说明.md", mimeType: "text/markdown", buffer: Buffer.from("# 测试说明") },
       ]);
-      assert.equal(await page.locator("#detail-plan-file-name").textContent(), "已选择 2 个附件");
+      assert.equal(await page.locator("#detail-plan-file-name").textContent(), "已选择 3 个附件");
       assert.equal(await page.locator("#detail-plan-panel [data-file-picker]").getAttribute("data-file-picker-state"), "selected");
       await page.locator("#detail-plan-panel [data-file-picker-clear]").click();
       assert.equal(await page.locator("#detail-plan-file-name").textContent(), "选择附件");
@@ -653,11 +654,12 @@ describe("task detail browser behavior", { skip: !executablePath }, () => {
       await page.locator("#test-plan-attachment").setInputFiles([
         { name: "测试计划.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("plan") },
         { name: "回归用例.xmind", mimeType: "application/octet-stream", buffer: Buffer.from("cases") },
+        { name: "测试说明.md", mimeType: "text/markdown", buffer: Buffer.from("# 测试说明") },
       ]);
       await page.locator("#upload-test-plan").click();
       await page.locator("#upload-test-plan:disabled").waitFor();
-      assert.equal(await page.locator("#detail-plan-count").textContent(), "2");
-      assert.deepEqual(uploadedNames, ["测试计划.xlsx", "回归用例.xmind"]);
+      assert.equal(await page.locator("#detail-plan-count").textContent(), "3");
+      assert.deepEqual(uploadedNames, ["测试计划.xlsx", "回归用例.xmind", "测试说明.md"]);
 
        board.candidates = [await prepareTaskStage(service, board.candidates[0]!.id, { progress: "test-running" })];
       await refresh(page);

@@ -19,7 +19,7 @@ export const attachmentTypes = {
     view: "plan", category: "testing",
     inputId: "test-plan-attachment", summaryId: "detail-plan-file-name", buttonId: "upload-test-plan", listId: "plan",
     ariaLabel: "选择附件，可一次选择多个文件", pageLabel: "测试附件", emptyTitle: "还没有测试附件",
-    accept: ".doc,.docx,.pdf,.xlsx,.xls,.csv,.xmind,.png,.jpg,.jpeg",
+    accept: ".doc,.docx,.pdf,.xlsx,.xls,.csv,.xmind,.md,.png,.jpg,.jpeg",
   },
 } satisfies Record<string, {
   view: Library; category: TaskAttachmentSummary["category"];
