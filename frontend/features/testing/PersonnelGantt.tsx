@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { platformStorageKey } from "../../../src/branding.js";
 import type { TaskWorkspaceBoard } from "../../../src/release-testing/task-catalog.js";
-import type { ReleaseCandidate } from "../../../src/release-testing/types.js";
+import type { ReleaseCandidate, TestPersonnel } from "../../../src/release-testing/types.js";
 import { createClientUuid } from "../../shared/client-id.js";
 import { loadBoard } from "./board-store.js";
 import "./personnel-gantt.css";
 
 type Plan = { id: string; owner: string; project: string; title: string; start: string; end: string; points: number; priority: string };
-type Bar = Plan & { virtual?: boolean; support?: boolean; estimated?: boolean; tentative?: boolean; issue?: string; person?: string };
+type Bar = Plan & { virtual?: boolean; support?: boolean; estimated?: boolean; tentative?: boolean; issue?: string };
 const day = 86400000;
 const stamp = (date: string) => Date.parse(date) / day;
 const iso = (n: number) => new Date(n * day).toISOString().slice(0, 10);
@@ -44,6 +44,11 @@ function readPlans(key: string): Plan[] {
   } catch { return []; }
 }
 
+function isTester(person: TestPersonnel) {
+  const title = person.position?.trim();
+  return person.enabled && (title ? /测试|\b(?:QA|SDET|tester|testing|quality assurance|test engineer)\b/i.test(title) : person.role === "tester");
+}
+
 function scheduleTasks(items: ReleaseCandidate[], people: TaskWorkspaceBoard["personnel"]): Bar[] {
   const byName = new Map<string, string>();
   for (const person of people ?? []) {
@@ -64,7 +69,6 @@ function scheduleTasks(items: ReleaseCandidate[], people: TaskWorkspaceBoard["pe
     const ids = new Set([owner, ...supports.filter(Boolean)]);
     return [...ids].map(id => ({
       id: task.id, title: task.title, project: task.projectId, start, end, owner: id,
-      person: id === owner ? task.owner : task.testSupports[supports.indexOf(id)],
       issue, tentative, estimated: !task.plannedSubmitDate, priority: task.priority, support: id !== owner,
       points: issue || tentative ? 0 : (stamp(end) - stamp(start) + 1) * (id === owner ? 1 : 0.5),
     }));
@@ -106,20 +110,21 @@ export function PersonnelGantt({ board, account, openTask }: {
   const [warning, setWarning] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const items = useSchedule(board);
-  const real = useMemo(() => scheduleTasks(items ?? [], board.personnel), [items, board.personnel]);
+  const people = useMemo(() => (board.personnel ?? []).filter(isTester), [board.personnel]);
+  const testerIds = useMemo(() => new Set(people.map(p => p.id)), [people]);
+  // Resolve legacy names against the full directory before restricting the schedule.
+  const real = useMemo(() => scheduleTasks(items ?? [], board.personnel).filter(t => testerIds.has(t.owner)), [items, board.personnel, testerIds]);
   const query = board.taskQuery;
-  const people = (board.personnel ?? []).filter(p => p.enabled);
-  const available = plans.filter(t => board.projects.some(p => p.id === t.project));
+  const available = plans.filter(t => testerIds.has(t.owner) && board.projects.some(p => p.id === t.project));
   const bars: Bar[] = [...real, ...available.filter(t => query.view === "active" && !query.mine && !query.unassigned && !query.platform && !query.taskType && !query.stage && (!query.projectId || t.project === query.projectId)
     && (!query.business || board.projects.some(p => p.id === t.project && p.business === query.business))
     && (!query.priority || query.priority === t.priority) && (!query.ownerId || query.ownerId === t.owner)
     && t.title.toLowerCase().includes(query.q.toLowerCase())).map(t => ({ ...t, virtual: true }))];
-  const names = new Map(board.personnel?.map(p => [p.id, p.enabled ? p.name : p.name + "（停用）"]));
+  const names = new Map(people.map(p => [p.id, p.name]));
   const rows = new Map<string, Bar[]>();
   for (const p of people) if (!query.ownerId || p.id === query.ownerId) rows.set(p.id, []);
   const extra = new Map<string, Bar[]>();
   for (const t of bars) {
-    if (!names.has(t.owner) && t.person) names.set(t.owner, t.person);
     if (!inWeek(t, week)) {
       if (!t.virtual) {
         if (!rows.has(t.owner)) rows.set(t.owner, []);
@@ -136,8 +141,8 @@ export function PersonnelGantt({ board, account, openTask }: {
   const percent = (n: number) => Math.round(n / cap * 100);
   const ranking = people.filter(p => rows.has(p.id)).map(p => ({ ...p, value: load(p.id, week) })).sort((a, b) => a.value - b.value);
   const best = ranking[0];
-  // Count tasks once even when a support engineer has a second bar.
-  const primary = real.filter(t => !t.support);
+  // A tester may only support a task owned by another department.
+  const primary = [...new Map(real.map(t => [t.id, t])).values()];
   const missing = primary.filter(t => t.issue).length;
   const thisWeek = primary.filter(t => inWeek(t, week)).length;
   const outside = primary.length - missing - thisWeek;
@@ -154,7 +159,7 @@ export function PersonnelGantt({ board, account, openTask }: {
     catch { setWarning("本机存储不可用，修改仅在当前视图有效"); }
     dialog.current?.close();
   }
-  const valid = draft && stamp(draft.start) <= stamp(draft.end) && stamp(draft.end) - stamp(draft.start) <= 365;
+  const valid = draft && testerIds.has(draft.owner) && stamp(draft.start) <= stamp(draft.end) && stamp(draft.end) - stamp(draft.start) <= 365;
   const exists = draft && available.some(t => t.id === draft.id);
   return <div className="pgantt">
     <section>
@@ -165,7 +170,7 @@ export function PersonnelGantt({ board, account, openTask }: {
         <button onClick={() => setWeek(monday(today))}>本周</button>
         <button onClick={() => edit()} disabled={!best || !projects.length || !items}>＋ 虚拟任务</button>
       </div>
-      {items && <small className="pg-totals">筛选结果 {primary.length} 项 · 本周 {thisWeek} · 其他周 {outside} · 待确认日期 {missing}（不含虚拟任务，主责与支持去重）</small>}
+      {items && <small className="pg-totals">仅测试人员 · 筛选结果 {primary.length} 项 · 本周 {thisWeek} · 其他周 {outside} · 待确认日期 {missing}（不含虚拟任务，主责与支持去重）</small>}
       {!items ? <p role="status">{items === null ? "正在汇总各页任务…" : "任务汇总不完整，请刷新重试"}</p> :
       <div className="pg-scroll"><div className="pg-grid">
         <div className="pg-row pg-head"><strong>成员 / 周负载</strong>{days.map(i => <div key={i} data-today={week + i === today}>周{"一二三四五六日"[i]}<b>{iso(week + i).slice(8)}</b></div>)}</div>
@@ -202,7 +207,7 @@ export function PersonnelGantt({ board, account, openTask }: {
             </div>}
           </div>;
         })}
-        {!rows.size && <p>当前范围没有可排期人员</p>}
+        {!rows.size && <p>当前范围没有已启用的测试人员，请检查职位和主责筛选</p>}
       </div></div>}
       <small>绿色 ≤ 60%　黄色 ≤ 80%　红色 ＞ 80%　实线主责 · 虚线支持 · 斜纹虚拟</small>
       <small>灰色「暂」表示未填预计完成时间，默认展示一个月，不计负载。「估」以创建日作为开始。点击其他周的任务跳转排期，日期待确认的任务可直接打开详情，不计入负载。</small>
