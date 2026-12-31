@@ -24,11 +24,12 @@ import "./task-catalog.css";
 
 interface Props {
   board: TaskWorkspaceBoard; active: boolean; store: BoardStore; selectedId: string;
+  openNewTask?: (ownerId?: string, projectId?: string) => void;
   openTask: (id: string, targetId?: string) => void; notify: (message: string, error?: boolean) => void;
   onSettings?: (id: string) => void; onDelete?: (id: string) => void; deletingId?: string;
 }
 
-export function TaskBoard({ board, active, store, selectedId, openTask, notify, onSettings, onDelete, deletingId }: Props) {
+export function TaskBoard({ board, active, store, selectedId, openTask, openNewTask, notify, onSettings, onDelete, deletingId }: Props) {
   const [attention, setAttention] = useState<AttentionRequest | null>(null);
   const [archivingId, setArchivingId] = useState("");
   const [platformsExpanded, setPlatformsExpanded] = useState(false);
@@ -88,7 +89,7 @@ export function TaskBoard({ board, active, store, selectedId, openTask, notify, 
         {error && <div className="task-catalog-error" role="alert">{error}<button type="button" onClick={() => change({ page: query.page })}>重新加载</button></div>}
         <div ref={results} className="task-catalog-results" data-layout={layout} data-empty={!board.candidates.length || undefined} data-loading={loading || undefined}>
           {loading && <span className="task-catalog-loading" role="status">正在读取任务…</span>}
-          {gantt && user ? <PersonnelGantt key={user.id} account={user.id} board={board} openTask={openTask} /> :
+          {gantt && user ? <PersonnelGantt key={user.id} account={user.id} board={board} openTask={openTask} openNewTask={openNewTask} /> :
           <div className="thread-grid" id="thread-grid" inert={loading || Boolean(error)}>
             {board.candidates.length ? layout === "cards" ? <div className="task-card-grid">{board.candidates.map(task => <TaskCard key={task.id} board={board} task={task} selected={task.id === selectedId} order={order} focusPlatform={query.platform} openTask={openTask} {...actionProps(task)} />)}</div>
               : <TaskList board={board} order={order} openTask={openTask} actions={actionProps} />

@@ -58,8 +58,8 @@ function PlatformApp() {
   const [collapsed, setCollapsed] = useState(false);
   const [visited, setVisited] = useState(() => new Set([initialPage]));
   const [store] = useState(createBoardStore);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
-  useEffect(() => { if (!auth.permissions.includes("task:create")) setNewTaskOpen(false); }, [auth.permissions]);
+  const [newTask, setNewTask] = useState<{ ownerId?: string; projectId?: string }>();
+  useEffect(() => { if (!auth.permissions.includes("task:create")) setNewTask(undefined); }, [auth.permissions]);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const { board, error, loading, orderPending } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const sync = useBoardSync(store, Boolean(auth.user && !auth.loading && auth.permissions.includes("management:read")));
@@ -93,6 +93,11 @@ function PlatformApp() {
   const can = (module: typeof current) => Boolean(moduleDestination(module.id, auth.permissions));
   const locked = !can(current);
   const canCreateTask = auth.permissions.includes("task:create");
+  const openNewTask = (ownerId?: string, projectId?: string) => {
+    if (!canCreateTask) return;
+    if (!board?.projects.length) return notify("需要新建项目。", true);
+    setNewTask({ ownerId, projectId });
+  };
   const settingsLockMessage = "仅超级管理员可访问和修改设置。";
   return <PageBoundary><ModuleNavigationProvider permissions={auth.permissions} paths={modulePaths} onUnavailable={() => notify("当前账号无法打开此模块。", true)}><ReportInboxProvider board={board}><div id="app-shell" className={`platform-shell ${collapsed ? "is-collapsed" : ""}`} data-view={page}>
     <a className="platform-skip" href="#platform-content" onClick={event => { event.preventDefault(); document.getElementById("platform-content")?.focus(); }}>跳转到内容</a>
@@ -104,13 +109,13 @@ function PlatformApp() {
           {!assetOnly && <><button className="platform-sync-status" type="button" data-state={orderPending ? "order" : sync} disabled={!orderPending || loading} title={orderPending ? "任务列表有变化，点击更新当前页" : `${syncLabel}：自动同步保留当前页面和未保存内容`} aria-label={orderPending ? "应用列表更新" : syncLabel} onClick={() => void refresh()}><i aria-hidden="true" /><span>{orderPending ? "更新列表" : syncLabel}</span></button>
           <div className="platform-task-actions" hidden={locked || !["tasks", "settings"].includes(page) || !board}>
             <button className="btn" id="refresh" disabled={loading} data-loading={loading || undefined} aria-busy={loading || undefined} aria-label={loading ? "正在刷新任务列表" : "刷新任务列表"} title={loading ? "正在刷新任务列表" : "刷新任务列表"} onClick={() => void refresh()}>刷新</button>
-            {canCreateTask && <button className="btn primary" id="new-candidate" onClick={() => { if (!board?.projects.length) notify("需要新建项目。", true); else setNewTaskOpen(true); }}>新建任务</button>}
+            {canCreateTask && <button className="btn primary" id="new-candidate" onClick={() => openNewTask()}>新建任务</button>}
           </div></>}
           <div className="platform-personal-actions">{!assetOnly && <><SignoffInbox board={board} /><ThemePicker /></>}<AccountMenu onChangePassword={() => setPasswordOpen(true)} /></div>
         </div>
       </header>
       {["home", "tasks", "settings", "cases"].includes(page) && <>{error && !board && <div className="platform-error" role="alert"><h1>暂时无法读取工作空间</h1><p>{error}</p><button className="platform-button" onClick={() => void store.refresh().catch(() => {})}>重试</button></div>}{!board && !error && <div className="platform-loading" role="status">正在读取业务数据…</div>}</>}
-      {locked ? <PermissionLocked title={`${current.title}暂不可用`} description={page === "settings" ? settingsLockMessage : undefined} /> : <>{board && <><div hidden={page !== "home"}><HomePage board={board} modulePaths={modulePaths} /></div>{(visited.has("tasks") || visited.has("settings")) && <Suspense fallback={<div className="platform-loading" role="status">正在载入业务视图…</div>}><TestingWorkspace board={board} view={page} store={store} linkedTaskId={linkedTaskId} consumeLinkedTask={consumeLinkedTask} newTaskOpen={newTaskOpen} closeNewTask={() => setNewTaskOpen(false)} /></Suspense>}</>}
+      {locked ? <PermissionLocked title={`${current.title}暂不可用`} description={page === "settings" ? settingsLockMessage : undefined} /> : <>{board && <><div hidden={page !== "home"}><HomePage board={board} modulePaths={modulePaths} /></div>{(visited.has("tasks") || visited.has("settings")) && <Suspense fallback={<div className="platform-loading" role="status">正在载入业务视图…</div>}><TestingWorkspace board={board} view={page} store={store} linkedTaskId={linkedTaskId} consumeLinkedTask={consumeLinkedTask} newTask={newTask} openNewTask={canCreateTask ? openNewTask : undefined} closeNewTask={() => setNewTask(undefined)} /></Suspense>}</>}
       {visited.has("cases") && board && auth.permissions.includes("management:read") && <div hidden={page !== "cases"}><Suspense fallback={<p role="status">正在载入测试管理…</p>}><CasesPage projects={board.projects} projectSlot={projectSlot} /></Suspense></div>}
       {visited.has("iris") && auth.user && <div hidden={page !== "iris"}><Suspense fallback={<p role="status">正在载入 Iris 配置…</p>}><IrisPage account={auth.user.id} projects={board?.projects} /></Suspense></div>}
       {visited.has("qa") && auth.permissions.includes("report:read") && <div hidden={page !== "qa"}><Suspense fallback={<p role="status">正在载入日报…</p>}><QaPage active={page === "qa"} /></Suspense></div>}

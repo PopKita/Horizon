@@ -17,14 +17,21 @@ import { TASK_PERSON_LABELS } from "./task-labels.js";
 import "./new-task.css";
 
 interface Props {
+  initial?: { ownerId?: string; projectId?: string };
   board: WorkflowBoard;
   store: BoardStore;
   onCreated: (id: string) => void;
   onClose: () => void;
 }
 const priorities = [["P0", "最高"], ["P1", "高"], ["P2", "中"], ["P3", "低"]] as const;
-export function NewTaskDialog({ board, store, onCreated, onClose }: Props) {
-  const [draft, setDraft] = useState(() => initialTaskDraft(board));
+export function NewTaskDialog({ board, store, onCreated, onClose, initial }: Props) {
+  const [draft, setDraft] = useState(() => {
+    const base = initialTaskDraft(board);
+    const project = board.projects.find(p => p.id === initial?.projectId);
+    const owner = board.personnel?.find(p => p.enabled && p.id === initial?.ownerId);
+    const scoped = project ? selectTaskProject(board, base, project.id) : base;
+    return owner ? { ...scoped, ownerId: owner.id } : scoped;
+  });
   const [busy, setBusy] = useState(false), [invalid, setInvalid] = useState("");
   const draftRef = useRef(draft), saving = useRef(false), title = useRef<HTMLInputElement>(null);
   draftRef.current = draft;
