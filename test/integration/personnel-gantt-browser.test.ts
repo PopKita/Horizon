@@ -12,8 +12,14 @@ it("adds a personnel schedule without publishing virtual tasks or changing card/
   const browser = await chromium.launch({ executablePath });
   try {
     const task = await app.create();
-    const now = new Date().toISOString().slice(0, 10);
+    const date = (days: number) => new Date(Date.now() + 8 * 3600000 + days * 86400000).toISOString().slice(0, 10);
+    const now = date(0);
     await app.repository.saveCandidate({ ...task, plannedSubmitDate: now, plannedCompletionDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10) });
+    const estimated = await app.create(undefined, "只填完成日期");
+    await app.repository.saveCandidate({ ...estimated, plannedCompletionDate: now, assignees: undefined, owner: "负责人", testSupports: ["旧支持人员"] });
+    await app.create(undefined, "尚未设置日期");
+    const future = await app.create(undefined, "下周任务");
+    await app.repository.saveCandidate({ ...future, plannedSubmitDate: date(7), plannedCompletionDate: date(8) });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     page.setDefaultTimeout(4000);
     const writes: string[] = [];
@@ -25,7 +31,21 @@ it("adds a personnel schedule without publishing virtual tasks or changing card/
     await page.locator(".task-card-grid").waitFor();
     const gantt = page.getByRole("button", { name: "人员甘特图" });
     await gantt.click();
-    await page.locator(".pg-task").waitFor();
+    await page.locator(".pg-task").filter({ hasText: task.title }).waitFor();
+    assert.match(await page.locator(".pg-totals").innerText(), /筛选结果 4 项 · 本周 3 · 其他周 1 · 待确认日期 0/);
+    const owner = page.locator(".pg-row").filter({ hasText: "负责人" });
+    await owner.locator(".pg-task").filter({ hasText: "估 · 只填完成日期" }).waitFor();
+    await page.locator(".pg-row").filter({ hasText: "旧支持人员" }).locator(".pg-support").waitFor();
+    const tentative = owner.locator("[data-tentative=true]").filter({ hasText: "暂 · 尚未设置日期" });
+    await tentative.waitFor();
+    assert.match(await tentative.getAttribute("title") ?? "", /暂排一个月，不计负载/);
+    assert.equal(await tentative.evaluate(el => getComputedStyle(el).backgroundColor), "rgb(233, 236, 240)");
+    await owner.locator(".pg-other").getByText("下周任务").click();
+    await owner.locator(".pg-task").filter({ hasText: "下周任务" }).waitFor();
+    await tentative.waitFor();
+    for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "下一周" }).click();
+    assert.equal(await tentative.count(), 0);
+    await page.getByRole("button", { name: "本周", exact: true }).click();
     await page.getByText("＋ 创建虚拟任务").click();
     await page.getByLabel("任务名称", { exact: true }).fill("本机模拟");
     await page.getByText("创建并排期", { exact: true }).click();

@@ -57,3 +57,9 @@
 .pg-pair { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
 .pgantt dialog .pg-tools { justify-content:flex-end; }
 @media(max-width:960px) { .pgantt { grid-template-columns: minmax(0,1fr); padding:6px; } }
+.pg-other { grid-column:2/-1; display:flex; gap:6px; flex-wrap:wrap; padding:6px 4px 10px; }
+.pg-other button { padding:5px 8px; background:var(--surface-alt); font-size:12px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pg-other b { color:var(--muted); margin-right:8px; font-weight:500; }
+.pg-row:has(.pg-other) { grid-template-rows:minmax(72px,1fr) auto; }
+.pg-row:has(.pg-other) .pg-name { grid-row:1/3; }
+.pg-line button[data-tentative=true] { background:#e9ecf0; color:#525e6d; border-color:#a3acb9; }

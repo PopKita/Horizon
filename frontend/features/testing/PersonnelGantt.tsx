@@ -7,7 +7,7 @@ import { loadBoard } from "./board-store.js";
 import "./personnel-gantt.css";
 
 type Plan = { id: string; owner: string; project: string; title: string; start: string; end: string; points: number; priority: string };
-type Bar = Plan & { virtual?: boolean; support?: boolean };
+type Bar = Plan & { virtual?: boolean; support?: boolean; estimated?: boolean; tentative?: boolean; issue?: string; person?: string };
 const day = 86400000;
 const stamp = (date: string) => Date.parse(date) / day;
 const iso = (n: number) => new Date(n * day).toISOString().slice(0, 10);
@@ -16,7 +16,21 @@ const round = (n: number) => Math.round(n * 100) / 100;
 const color = (p: number) => p > 80 ? "#df5656" : p > 60 ? "#cc9229" : "#209d75";
 const days = [0, 1, 2, 3, 4, 5, 6];
 
+// Inclusive end: stop before the same day next month, clamping overflow to month-end.
+function tentativeEnd(start: string) {
+  const date = new Date(start);
+  if (!Number.isFinite(date.getTime())) return "";
+  const year = date.getUTCFullYear(), month = date.getUTCMonth();
+  const boundary = Date.UTC(year, month + 1, date.getUTCDate());
+  return iso(Math.min(boundary, Date.UTC(year, month + 2, 1)) / day - 1);
+}
+
+function inWeek(t: Bar, week: number) {
+  return !t.issue && stamp(t.start) <= week + 6 && stamp(t.end) >= week;
+}
+
 function share(t: Plan, week: number) {
+  if (!t.points) return 0;
   const start = stamp(t.start), end = stamp(t.end);
   return t.points * Math.max(0, Math.min(week + 6, end) - Math.max(week, start) + 1) / (end - start + 1);
 }
@@ -30,14 +44,31 @@ function readPlans(key: string): Plan[] {
   } catch { return []; }
 }
 
-function scheduled(task: ReleaseCandidate): Bar[] {
-  const start = task.plannedSubmitDate?.slice(0, 10), end = task.plannedCompletionDate?.slice(0, 10);
-  if (!start || !end || !(stamp(start) <= stamp(end))) return [];
-  const owner = task.assignees?.ownerId || "";
-  return [...new Set([owner, ...task.assignees?.supportIds ?? []])].map(id => ({
-    id: task.id, title: task.title, project: task.projectId, start, end, owner: id,
-    priority: task.priority, support: id !== owner, points: (stamp(end) - stamp(start) + 1) * (id === owner ? 1 : 0.5),
-  }));
+function scheduleTasks(items: ReleaseCandidate[], people: TaskWorkspaceBoard["personnel"]): Bar[] {
+  const byName = new Map<string, string>();
+  for (const person of people ?? []) {
+    const name = person.name.trim();
+    byName.set(name, byName.has(name) ? "" : person.id);
+  }
+  // Pre-directory tasks may only have names. Never assign an ambiguous name to a real account.
+  const legacyId = (name: string) => name.trim() ? byName.get(name.trim()) || "legacy:" + name.trim() : "";
+  return items.flatMap(task => {
+    const created = Date.parse(task.createdAt);
+    const createdDay = Number.isFinite(created) ? iso(Math.floor((created + 8 * 3600000) / day)) : "";
+    const start = task.plannedSubmitDate || createdDay;
+    const tentative = !task.plannedCompletionDate;
+    const end = task.plannedCompletionDate || tentativeEnd(start);
+    const issue = !end ? "待定完成日" : !start ? "待定开始日" : !(stamp(start) <= stamp(end)) ? "日期异常" : "";
+    const owner = task.assignees?.ownerId || legacyId(task.owner);
+    const supports = task.assignees?.supportIds ?? task.testSupports.map(legacyId);
+    const ids = new Set([owner, ...supports.filter(Boolean)]);
+    return [...ids].map(id => ({
+      id: task.id, title: task.title, project: task.projectId, start, end, owner: id,
+      person: id === owner ? task.owner : task.testSupports[supports.indexOf(id)],
+      issue, tentative, estimated: !task.plannedSubmitDate, priority: task.priority, support: id !== owner,
+      points: issue || tentative ? 0 : (stamp(end) - stamp(start) + 1) * (id === owner ? 1 : 0.5),
+    }));
+  });
 }
 
 function useSchedule(board: TaskWorkspaceBoard) {
@@ -75,19 +106,28 @@ export function PersonnelGantt({ board, account, openTask }: {
   const [warning, setWarning] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const items = useSchedule(board);
-  const real = useMemo(() => items?.flatMap(scheduled) ?? [], [items]);
+  const real = useMemo(() => scheduleTasks(items ?? [], board.personnel), [items, board.personnel]);
   const query = board.taskQuery;
   const people = (board.personnel ?? []).filter(p => p.enabled);
   const available = plans.filter(t => board.projects.some(p => p.id === t.project));
-  const bars: Bar[] = [...real, ...available.filter(t => (!query.projectId || t.project === query.projectId)
+  const bars: Bar[] = [...real, ...available.filter(t => query.view === "active" && !query.mine && !query.unassigned && !query.platform && !query.taskType && !query.stage && (!query.projectId || t.project === query.projectId)
     && (!query.business || board.projects.some(p => p.id === t.project && p.business === query.business))
     && (!query.priority || query.priority === t.priority) && (!query.ownerId || query.ownerId === t.owner)
     && t.title.toLowerCase().includes(query.q.toLowerCase())).map(t => ({ ...t, virtual: true }))];
-  const names = new Map(people.map(p => [p.id, p.name]));
+  const names = new Map(board.personnel?.map(p => [p.id, p.enabled ? p.name : p.name + "（停用）"]));
   const rows = new Map<string, Bar[]>();
   for (const p of people) if (!query.ownerId || p.id === query.ownerId) rows.set(p.id, []);
+  const extra = new Map<string, Bar[]>();
   for (const t of bars) {
-    if (!share(t, week)) continue;
+    if (!names.has(t.owner) && t.person) names.set(t.owner, t.person);
+    if (!inWeek(t, week)) {
+      if (!t.virtual) {
+        if (!rows.has(t.owner)) rows.set(t.owner, []);
+        if (!extra.has(t.owner)) extra.set(t.owner, []);
+        extra.get(t.owner)!.push(t);
+      }
+      continue;
+    }
     if (!rows.has(t.owner)) rows.set(t.owner, []);
     rows.get(t.owner)!.push(t);
   }
@@ -96,7 +136,11 @@ export function PersonnelGantt({ board, account, openTask }: {
   const percent = (n: number) => Math.round(n / cap * 100);
   const ranking = people.filter(p => rows.has(p.id)).map(p => ({ ...p, value: load(p.id, week) })).sort((a, b) => a.value - b.value);
   const best = ranking[0];
-  const unscheduled = items?.filter(t => scheduled(t).length === 0) ?? [];
+  // Count tasks once even when a support engineer has a second bar.
+  const primary = real.filter(t => !t.support);
+  const missing = primary.filter(t => t.issue).length;
+  const thisWeek = primary.filter(t => inWeek(t, week)).length;
+  const outside = primary.length - missing - thisWeek;
   const projects = board.projects.filter(p => (!query.projectId || p.id === query.projectId) && (!query.business || query.business === p.business));
   function edit(t?: Plan) {
     const start = Math.min(week + 6, Math.max(week, today));
@@ -121,16 +165,20 @@ export function PersonnelGantt({ board, account, openTask }: {
         <button onClick={() => setWeek(monday(today))}>本周</button>
         <button onClick={() => edit()} disabled={!best || !projects.length || !items}>＋ 虚拟任务</button>
       </div>
+      {items && <small className="pg-totals">筛选结果 {primary.length} 项 · 本周 {thisWeek} · 其他周 {outside} · 待确认日期 {missing}（不含虚拟任务，主责与支持去重）</small>}
       {!items ? <p role="status">{items === null ? "正在汇总各页任务…" : "任务汇总不完整，请刷新重试"}</p> :
       <div className="pg-scroll"><div className="pg-grid">
         <div className="pg-row pg-head"><strong>成员 / 周负载</strong>{days.map(i => <div key={i} data-today={week + i === today}>周{"一二三四五六日"[i]}<b>{iso(week + i).slice(8)}</b></div>)}</div>
         {[...rows].map(([id, tasks]) => {
           const value = load(id, week), pct = percent(value), lanes: number[] = [];
+          const other = extra.get(id) ?? [];
+          const assigned = tasks.filter(t => !t.virtual).length + other.length;
+          const virtual = tasks.filter(t => t.virtual).length;
           const name = names.get(id) ?? (id ? "停用成员" : "未分配");
           return <div className="pg-row" key={id}>
             <div className="pg-name"><strong>{name} <span style={{ color: color(pct) }}>{pct}%</span></strong>
               <div>{Array.from({ length: 10 }, (_, i) => <i key={i} style={{ background: `linear-gradient(90deg,${color(i * 10 + 10)} ${Math.min(100, Math.max(0, pct * 10 - i * 100))}%,var(--line) 0)` }}/>)}</div>
-              <small>{round(value)} / {cap} X · {tasks.length} 项任务</small>
+              <small>{round(value)} / {cap} X · {assigned} 项任务{virtual ? " · 虚拟 " + virtual : ""}</small>
             </div>
             <div className="pg-line">
               {days.map(i => <div key={i} className="pg-cell" data-today={week + i === today} style={{ gridColumn: i + 1 }}/>)}
@@ -139,18 +187,25 @@ export function PersonnelGantt({ board, account, openTask }: {
                 let lane = lanes.findIndex(last => last < start);
                 if (lane < 0) lane = lanes.length;
                 lanes[lane] = end;
-                return <button key={t.id} className={t.virtual ? "pg-virtual" : t.support ? "pg-support" : "pg-task"}
-                  title={`${t.priority} · ${t.title} · ${t.start} — ${t.end} · 本周 ${round(share(t, week))} X`}
+                return <button key={t.id} data-tentative={t.tentative || undefined} className={t.virtual ? "pg-virtual" : t.support ? "pg-support" : "pg-task"}
+                  title={`${t.estimated ? "以创建日估算开始 · " : ""}${t.priority} · ${t.title} · ${t.start} — ${t.end} · ${t.tentative ? "未填预计完成时间，暂排一个月，不计负载" : "本周 " + round(share(t, week)) + " X"}`}
                   style={{ gridColumn: `${Math.max(1,start-week+1)} / ${Math.min(8,end-week+2)}`, gridRow: lane + 1 }}
-                  onClick={() => t.virtual ? edit(t) : openTask(t.id)}>{t.virtual ? "虚 · " : ""}{t.title}</button>;
+                  onClick={() => t.virtual ? edit(t) : openTask(t.id)}>{t.virtual ? "虚 · " : t.tentative ? "暂 · " : t.estimated ? "估 · " : ""}{t.title}</button>;
               })}
             </div>
+            {other.length > 0 && <div className="pg-other">
+              {other.map(t => <button key={t.id} onClick={() => t.issue ? openTask(t.id) : setWeek(monday(stamp(t.end < iso(week) ? t.end : t.start)))}
+                title={t.issue ? "打开任务详情" : "跳转到对应周"}>
+                <b>{t.issue || (t.tentative ? "暂排 · " : "") + (t.end < iso(week) ? "此前 · " + t.end : "后续 · " + t.start)}</b>
+                {t.support ? "支持 · " : ""}{t.title}
+              </button>)}
+            </div>}
           </div>;
         })}
         {!rows.size && <p>当前范围没有可排期人员</p>}
       </div></div>}
       <small>绿色 ≤ 60%　黄色 ≤ 80%　红色 ＞ 80%　实线主责 · 虚线支持 · 斜纹虚拟</small>
-      <details><summary>待补充日期（{unscheduled.length}）</summary>{unscheduled.map(t => <button key={t.id} onClick={() => openTask(t.id)}>{t.title}</button>)}</details>
+      <small>灰色「暂」表示未填预计完成时间，默认展示一个月，不计负载。「估」以创建日作为开始。点击其他周的任务跳转排期，日期待确认的任务可直接打开详情，不计入负载。</small>
       <details><summary>本机虚拟任务（{available.length}）</summary>{available.map(t => <button key={t.id} onClick={() => { setWeek(monday(stamp(t.start))); edit(t); }}>{t.start} · {t.title}</button>)}</details>
     </section>
     <aside><strong>工作量试算</strong><p>每人每周标准容量</p>
@@ -163,7 +218,7 @@ export function PersonnelGantt({ board, account, openTask }: {
       <p>派发后负载</p>
       {items && ranking.map(p => <div className="pg-rank" key={p.id}>{p.name}<span>{percent(p.value)}% → <b style={{ color: color(percent(p.value + points)) }}>{percent(p.value + points)}%</b></span></div>)}
     </aside>
-    <small>仅统计当前筛选的已排期任务。正式任务按计划提测至完成估算，主责每天 1 X，支持每天 0.5 X。虚拟任务按自然日均摊，仅匹配项目、业务、主责、优先级与标题。</small>
+    <small>仅统计当前筛选中与本周重合的排期。起始优先取预计提测日，未填提测日则取创建日，主责每天 1 X，支持每天 0.5 X。虚拟任务按自然日均摊，仅在当前任务下按项目、业务、主责、优先级与标题展示，其他筛选请通过本机虚拟任务查看。</small>
     <dialog ref={dialog} onClose={() => setDraft(undefined)}>
       {draft && <form onSubmit={e => {
         e.preventDefault();
@@ -183,7 +238,7 @@ export function PersonnelGantt({ board, account, openTask }: {
           <label>优先级<select value={draft.priority} onChange={e => setDraft({ ...draft,priority:e.target.value })}>{["P0","P1","P2","P3"].map(v => <option key={v}>{v}</option>)}</select></label>
         </div>
         <div className="pg-result">{valid ? <>
-          同期其他任务 {bars.filter(t => t.id !== draft.id && draft.owner === t.owner && t.start <= draft.end && t.end >= draft.start).length} 项
+          同期其他任务 {bars.filter(t => !t.issue && t.id !== draft.id && draft.owner === t.owner && t.start <= draft.end && t.end >= draft.start).length} 项
           {daysForWeeks(draft).map(w => {
             const before = load(draft.owner,w,draft.id), after = percent(before + share(draft,w));
             return <div className="pg-rank" key={w}>{iso(w)} 当周 <b style={{ color: color(after) }}>{percent(before)}% → {after}%</b></div>;
