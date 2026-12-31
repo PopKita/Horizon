@@ -5,7 +5,7 @@ import { Select } from "../../shared/Select.js";
 import { TaskActionableTab } from "./TaskActionableTab.js";
 import { platformStorageKey } from "../../../src/branding.js";
 
-export type TaskLayout = "cards" | "list";
+export type TaskLayout = "cards" | "list" | "gantt";
 export const TASK_VIEW_LABELS = { active: "当前任务", actionable: "待我处理", history: "历史任务", archived: "已归档" } as const;
 type SavedView = { name: string; query: TaskQuery };
 function readViews(): SavedView[] {
@@ -41,7 +41,9 @@ export function TaskCatalogControls({ board, query, layout, change, setLayout }:
       ? <TaskActionableTab key={view} board={board} selected={query.view === view} onClick={() => change({ view, sort: "manual", pageSize: 24 })} />
       : <button type="button" key={view} aria-current={query.view === view ? "page" : undefined}
       onClick={() => change({ view: view as TaskQuery["view"], sort: view === "history" || view === "archived" ? "updated" : "manual", pageSize: view === "history" || view === "archived" ? 50 : 24 })}>{label}<small>{board.taskPage.counts[view as keyof typeof TASK_VIEW_LABELS]}</small></button>)}</nav>
-      <div className="task-layout-switch" role="group" aria-label="任务显示方式"><button type="button" aria-label="卡片视图" title="卡片视图" aria-pressed={layout === "cards"} onClick={() => setLayout("cards")}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="12" y="3" width="5" height="5" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg></button><button type="button" aria-label="列表视图" title="列表视图" aria-pressed={layout === "list"} onClick={() => setLayout("list")}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button></div>
+      <div className="task-layout-switch" role="group" aria-label="任务显示方式"><button type="button" aria-label="卡片视图" title="卡片视图" aria-pressed={layout === "cards"} onClick={() => setLayout("cards")}><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="12" y="3" width="5" height="5" rx="1"/><rect x="3" y="12" width="5" height="5" rx="1"/><rect x="12" y="12" width="5" height="5" rx="1"/></svg></button><button type="button" aria-label="列表视图" title="列表视图" aria-pressed={layout === "list"} onClick={() => setLayout("list")}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+        <button type="button" aria-label="人员甘特图" title="人员甘特图" aria-pressed={layout === "gantt"} onClick={() => setLayout("gantt")}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3v14h16M5 5h7M9 9h8M6 13h5"/></svg></button>
+      </div>
     </div>
     <div className="task-catalog-filters">
       <form className="task-search" role="search" onSubmit={event => { event.preventDefault(); change({ q: search.trim() }); }}><input type="search" aria-label="搜索任务" placeholder="任务名称或编号" maxLength={160} value={search} onChange={event => { setSearch(event.target.value); if (!event.target.value) change({ q: "" }); }} /><button type="submit" aria-label="搜索任务" title="搜索"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="m12 12 5 5"/></svg></button></form>

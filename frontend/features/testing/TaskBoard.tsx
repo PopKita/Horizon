@@ -12,6 +12,7 @@ import { useFeedback } from "../../shared/FeedbackProvider.js";
 import { requestJson } from "../../shared/api.js";
 import type { BoardStore } from "./board-store.js";
 import { TaskCard } from "./TaskCard.js";
+import { PersonnelGantt } from "./PersonnelGantt.js";
 import { TaskList } from "./TaskList.js";
 import { TaskHero } from "./TaskHero.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
@@ -34,7 +35,8 @@ export function TaskBoard({ board, active, store, selectedId, openTask, notify, 
   const { user } = useAuth(), feedback = useFeedback();
   const workspace = useTaskWorkspace(board, store, notify);
   const { scope, project, title, query, change, loading, error, platforms, selectScope, selectPlatform } = workspace;
-  const layout: TaskLayout = query.pageSize === 50 ? "list" : "cards";
+  const [gantt, setGantt] = useState(false);
+  const layout: TaskLayout = gantt ? "gantt" : query.pageSize === 50 ? "list" : "cards";
   const order = useBoardOrder(store, notify);
   const results = useRef<HTMLDivElement>(null);
   const appliedQuery = JSON.stringify(board.taskQuery);
@@ -79,17 +81,21 @@ export function TaskBoard({ board, active, store, selectedId, openTask, notify, 
               hidden={!platformsExpanded && query.platform !== target.platform} data-platform-filter={target.platform} aria-pressed={query.platform === target.platform} onClick={() => selectPlatform(target.platform)}><PlatformIcon platform={target.platform} /><span>{platformLabel(target.platform)}</span></button>)}</div>
           </div>
         </div><TaskAttention board={board} query={query} title={title} request={attention} setRequest={setAttention} active={active} openTask={openTask} /></div>
-        <TaskCatalogControls board={board} query={query} layout={layout} change={change} setLayout={value => change({ pageSize: value === "list" ? 50 : 24 })} />
+        <TaskCatalogControls board={board} query={query} layout={layout} change={change} setLayout={value => {
+          setGantt(value === "gantt");
+          if (value !== "gantt") change({ pageSize: value === "list" ? 50 : 24 });
+        }} />
         {error && <div className="task-catalog-error" role="alert">{error}<button type="button" onClick={() => change({ page: query.page })}>重新加载</button></div>}
         <div ref={results} className="task-catalog-results" data-layout={layout} data-empty={!board.candidates.length || undefined} data-loading={loading || undefined}>
           {loading && <span className="task-catalog-loading" role="status">正在读取任务…</span>}
+          {gantt && user ? <PersonnelGantt key={user.id} account={user.id} board={board} openTask={openTask} /> :
           <div className="thread-grid" id="thread-grid" inert={loading || Boolean(error)}>
             {board.candidates.length ? layout === "cards" ? <div className="task-card-grid">{board.candidates.map(task => <TaskCard key={task.id} board={board} task={task} selected={task.id === selectedId} order={order} focusPlatform={query.platform} openTask={openTask} {...actionProps(task)} />)}</div>
               : <TaskList board={board} order={order} openTask={openTask} actions={actionProps} />
               : <div className="empty"><strong>{board.projects.length ? "当前视图暂无任务" : "还没有项目"}</strong>{board.projects.length ? "切换视图或调整筛选条件。" : "在设置中添加项目后即可新建任务。"}</div>}
-          </div>
+          </div>}
         </div>
-        <TaskCatalogPager board={board} loading={loading} change={change} />
+        {!gantt && <TaskCatalogPager board={board} loading={loading} change={change} />}
       </section></div></div>
     </section>
   </>;
