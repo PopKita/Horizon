@@ -1,5 +1,8 @@
 /** Only independently enforced grants belong here; role/ownership rules remain unchanged. */
 export const extraGroupPermissions = [
+  { value: "cases:edit", label: "编辑测试用例", description: "维护需求、用例和执行套件" },
+  { value: "cases:execute", label: "执行测试计划", description: "创建计划、演练和导入结果" },
+  { value: "cases:manage", label: "测试项目管理", description: "维护测试项目、子项目及目录，涉及用例调整还需编辑权限" },
   { value: "plants:read", label: "访问植间来信", description: "进入植间来信，不增加任务管理权限" },
   { value: "plants:care", label: "植物养护", description: "登记养护记录与调整计划，须同时授予植物访问权限" },
   { value: "plants:manage", label: "植物配置", description: "添加、配置与归档植物，须同时授予植物访问权限" },

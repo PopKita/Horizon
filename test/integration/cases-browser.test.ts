@@ -157,6 +157,32 @@ it("updates the project picker by ID without losing the active editor", { skip: 
     await app.json("/api/v1/management/projects/" + project.id, "DELETE");
     await added.waitFor({ state: "detached" });
     assert.equal(await page.locator("#trail").textContent(), "Home 2");
+    await page.getByText("继续编辑").click();
+    await page.locator("#caseModule").fill("登录");
+    await page.locator("#pairs textarea").first().fill("打开页面");
+    await page.locator("#pairs textarea").last().fill("显示表单");
+    const save = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/testing/workspaces"));
+    await page.locator(".caseBar .blue").click();
+    const response = await save;
+    assert.equal(response.status(), 200, await response.text());
+    await page.reload();
+    await page.locator("#rows .case-name").filter({ hasText: "保留草稿" }).waitFor();
+    await page.locator(".versionLink").click();
+    await page.locator(".historyList").filter({ hasText: "root" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "用例工具与设置" }).click();
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByText("导出 Excel", { exact: true }).click()]);
+    await page.keyboard.press("Escape");
+    await page.locator("#bulk").click();
+    await page.locator("#sourceFile").setInputFiles({ name: "cases.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: await readFile(await download.path()) });
+    await page.locator("#preview").filter({ hasText: "已有用例" }).waitFor();
+    await page.locator("#duplicate").selectOption("update");
+    page.once("dialog", dialog => dialog.accept());
+    const updated = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/testing/workspaces"));
+    await page.locator("#commit").click();
+    assert.equal((await updated).status(), 200);
+    await page.reload();
+    await page.locator(".versionLink").filter({ hasText: "v2" }).waitFor();
   }, false, true);
 });
 
@@ -198,4 +224,38 @@ it("keeps case filters and unsaved steps across drawer dismissal, and makes mixe
     await page.getByText("定位用例", { exact: true }).click();
     assert.match(await row.innerText(), /订单审批变更/);
   });
+});
+
+it("keeps plan evidence when the source suite is removed and the page reloads", { skip: !executablePath }, async () => {
+  await withCases(async page => {
+    async function save(click: () => Promise<void>) {
+      const response = page.waitForResponse(r => r.request().method() === "PUT" && r.url().endsWith("/testing/workspaces"));
+      await click();
+      const result = await response;
+      assert.equal(result.status(), 200, await result.text());
+    }
+    await page.locator("#bulk").click();
+    const csv = "用例标题,所属模块,操作步骤,预期结果,执行方式\n登录检查,账号,打开登录页,显示表单,AI";
+    await page.locator("#sourceFile").setInputFiles({ name: "sample.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    await page.locator("#publish").selectOption("ready");
+    await save(() => page.locator("#commit").click());
+    await page.locator("#rows input").check();
+    await page.getByText("批量维护", { exact: true }).click();
+    await page.locator("#panel [name=module]").fill("认证");
+    await save(() => page.locator("#panel .blue").click());
+    await page.locator("#rows tr").filter({ hasText: "认证" }).locator("input").check();
+    await page.locator("#add").click();
+    await page.locator("#panel [name=title]").fill("登录套件");
+    await save(() => page.locator("#panel .blue").click());
+    await page.locator("#board").getByText("创建计划").click();
+    await save(() => page.locator("#panel .blue").click());
+    await save(() => page.getByText("串行演练", { exact: false }).click());
+    await page.locator("#tabs").getByText("执行套件").click();
+    page.once("dialog", dialog => dialog.accept());
+    await save(() => page.locator("#board").getByText("删除", { exact: true }).click());
+    await page.reload();
+    await page.locator("#tabs").getByText("执行记录").click();
+    await page.locator("#board").getByText("查看详情").first().click();
+    await page.locator("#panel").filter({ hasText: "显示表单" }).waitFor();
+  }, false, true);
 });

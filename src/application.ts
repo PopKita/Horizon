@@ -166,7 +166,7 @@ export function createDefaultRelayApplication(config: Config): RelayApplication 
     createOvertimeReminderModule({ enabled: Boolean(database && config.notificationQueue.driver === "redis" && config.releaseTesting?.notifications?.publicUrl),
       publicUrl: config.releaseTesting?.notifications?.publicUrl, calendarFile: config.qaReport?.calendarFile ?? config.webQaReport?.calendarFile,
       calendarCacheDir: config.qaReport?.calendarCacheDir ?? config.webQaReport?.calendarCacheDir }),
-    createTestManagementModule(testRunRepository),
+    createTestManagementModule(testRunRepository, database),
     createReleaseTestingModule(releaseTestingRepository, config.releaseTesting),
     createAssignmentNotificationModule(releaseTestingRepository, notificationRepository, config.releaseTesting?.assignmentNotifications),
     createTaskNotificationModule(releaseTestingRepository, notificationRepository, config.releaseTesting?.notifications ?? { enabled: false }, testReportRepository),

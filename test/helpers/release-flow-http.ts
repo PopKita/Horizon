@@ -1,3 +1,4 @@
+import { createTestManagementModule } from "../../src/testing/module.js";
 import assert from "node:assert/strict";
 import { createRelayApplication } from "../../src/application.js";
 import { createRelayHttpServer } from "../../src/server.js";
@@ -29,7 +30,7 @@ export async function releaseFlowHttp(sourceBugs: ZentaoBug[] = [], actors: Read
   await repository.savePersonnel([{ id: "owner-person", name: "负责人", userId: "owner-user", enabled: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }]);
   const reports = new InMemoryTestReportRepository();
   let sourceFails = false;
-  const app = createRelayApplication([createReleaseTestingModule(repository), createAssignmentNotificationModule(repository, new InMemoryNotificationTaskRepository(), { enabled: false }), createTestReportsModule({ releaseRepository: repository, repository: reports, zentao: { baseUrl: "https://zentao.test/", async bugs() { if (sourceFails) throw new Error("source unavailable"); return structuredClone(sourceBugs); } } })]);
+  const app = createRelayApplication([createTestManagementModule(), createReleaseTestingModule(repository), createAssignmentNotificationModule(repository, new InMemoryNotificationTaskRepository(), { enabled: false }), createTestReportsModule({ releaseRepository: repository, repository: reports, zentao: { baseUrl: "https://zentao.test/", async bugs() { if (sourceFails) throw new Error("source unavailable"); return structuredClone(sourceBugs); } } })]);
   const policy = new SecurityService(loadAuthConfig({}));
   app.setAuthenticator({ authenticate: async request => { const id = typeof request.headers["x-test-actor"] === "string" ? request.headers["x-test-actor"] : "root"; return actors[id] ?? flowActor(id); }, authorize: (user, route) => policy.authorize(user, route) });
   await app.initialize();

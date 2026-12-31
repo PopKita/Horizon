@@ -1,3 +1,5 @@
+import { requestJson } from "../../shared/api.js";
+import { workbook } from "./excel.js";
 import template from "./workspace.html?raw";
 import styles from "./workspace.css?inline";
 import { createClientUuid } from "../../shared/client-id.js";
@@ -9,6 +11,70 @@ export function mountCases(host, projectSlot) {
  const { hub, trigger, mark, trail, picker, parents, branches, project, child, heading, total, bulk, action, hint, tabs, board, receipt, library, tree, moduleFilter, req, q, priority, stateFilter, modeFilter, promote, add, rows, count, panel } = Object.fromEntries(Array.from(root.querySelectorAll("[id]"), node=>[node.id,node]));
 
 const examples = import.meta.env.MODE === "cases-test" || (import.meta.env.DEV && location.pathname === "/management/cases-preview")
+const endpoint='/api/v1/testing/workspaces'
+const status=root.querySelector('.case-heading small')
+const permissions=new Set()
+const can=key=>examples||permissions.has('cases:'+key)
+let actor='我', actorId='', ready=examples, catalogPending=[], durable=false
+const saved=new Map(), pending=new Set(), failures=new Map()
+const keyFor=p=>p.catalogId?'catalog:'+p.catalogId:p.localId
+function pack(p){
+ const {added,catalogId,localId,...doc}=p
+ if(catalogId)doc.name=catalogId
+ doc.logs=p.logs.map(l=>({values:[...l],scope:l.scope,plan:l.plan,index:l.index}))
+ return JSON.stringify(doc)
+}
+function unpack({document:d,id,revision}){
+ const p={...d,added:new Set(),logs:d.logs.map(({values,...meta})=>Object.assign(values,meta))}
+ if(id.startsWith('local:'))p.localId=id
+ else p.catalogId=id.slice(8)
+ saved.set(id,{revision,text:pack(p)})
+ return p
+}
+function feedback(){
+ if(examples)return
+ const failed=failures.values().next().value
+ status.textContent=failed?'未保存 · '+failed:pending.size?'保存中…':(!can('edit')?'只读用例 · ':'')+(durable?'已同步':'内存存储 · 服务重启后重置')
+ status.style.color=failed?'#bd3423':''
+ backup.hidden=!failed
+}
+const backup=document.createElement('button')
+backup.hidden=true;backup.textContent='导出未保存数据'
+backup.onclick=()=>downloadFile('unsaved.json',JSON.stringify(projects.filter(p=>failures.has(keyFor(p))).map(p=>({id:keyFor(p),document:JSON.parse(pack(p))}))))
+status.after(backup)
+async function persist(p=current){
+ if(examples||!ready||!p||p.plans.some(x=>x.status==='演练中'))return
+ const id=keyFor(p)
+ if(!id||pending.has(id)||failures.has(id))return
+ let base=saved.get(id)
+ let text=pack(p)
+ if(base?.text===text)return
+ pending.add(id);feedback()
+ try{
+  while(base?.text!==text){
+   const result=await requestJson(endpoint,{method:'PUT',body:JSON.stringify({id,revision:base?.revision||0,document:JSON.parse(text)})})
+   base={revision:result.revision,text}
+   saved.set(id,base)
+   if(p.plans.some(x=>x.status==='演练中'))break
+   text=pack(p)
+  }
+ }catch(error){failures.set(id,error.message||'连接失败，请先导出备份')}
+ finally{pending.delete(id);feedback()}
+}
+function loadWorkspaces(){
+ status.textContent='正在读取项目…'
+ root.querySelector('main').inert=true
+ requestJson(endpoint).then(result=>{
+  if(controller.signal.aborted)return
+  actor=result.actor;actorId=result.actorId;durable=result.durable
+  result.permissions.forEach(k=>permissions.add(k))
+  projects.push(...result.rows.map(unpack))
+  ready=true
+  updateProjects(catalogPending)
+  root.querySelector('main').inert=false
+  feedback()
+ }).catch(()=>{status.textContent='无法读取测试项目，请刷新重试或检查数据库迁移'})
+}
 const projects=[]
 let erp
 if (examples) {
@@ -51,13 +117,13 @@ function readModule(){
  return m
 }
 let scope=-1
-function visible(owner,at=scope){return !current.children||at<0||owner===at||owner===0}
+function visible(owner,at=scope){return !current.children||(at<0?!current.archivedChildren?.includes(owner):owner===at||owner===0)}
 function own(i){return current.owners?.[i]}
 function label(i){return current.children?(i<0?'全项目':esc(current.children[i])):esc(project.value)}
 let nextProjectNumber = projects.length + 1;
 function emptyProject(name, version, dir, platforms) {
  return {
-  name, prefix: "P" + nextProjectNumber++ + "-", version, groups: ["全部用例", dir], platforms,
+  name, localId:"local:"+createClientUuid(), prefix: "P" + (examples?nextProjectNumber++:createClientUuid().replaceAll("-","").slice(0,12).toUpperCase()) + "-", version, groups: ["全部用例", dir], platforms,
   data: [], links: [], added: new Set(), needs: [], info: [], suites: [], plans: [], logs: []
  };
 }
@@ -73,12 +139,15 @@ function createProject(){
 }
 function manageChildren(){
  const a=current
- form('新建子项目','<p>所属项目　<strong>'+esc(project.value)+'</strong></p>'+(a.children?'<small>已有子项目　'+a.children.slice(1).map(esc).join(' · ')+'</small>':'<p>首次创建子项目后，原有目录、用例和需求将作为项目公共内容，供子项目引用。已有套件、计划和记录保留在全项目视图。</p>')+field('子项目名称','name')+field('首个功能目录','dir','基础功能'),get=>{
+ form('新建子项目','<p>所属项目　<strong>'+esc(project.value)+'</strong></p>'+(a.children?'<small>已有子项目　'+a.children.slice(1).map(esc).join(' · ')+'</small>':'<label>现有目录、用例及需求归属<select name="origin"><option value="shared">项目公共内容</option><option value="child">新建的子项目</option></select></label><small>已有套件、计划及记录保留在全项目视图。</small>')+field('子项目名称','name')+field('首个功能目录','dir','基础功能'),get=>{
  let name=get('name'),dir=get('dir')
  if(!name||!dir||a.children?.includes(name)||['全部子项目','公共用例','全项目'].includes(name))return '请填写目录和不重复的子项目名称'
  if(!a.children){
- a.children=['公共用例'];a.owners=a.data.map(()=>0);a.dirs=a.groups.map((_,i)=>i?0:-1)
- a.info.forEach(x=>x.scope=0);[...a.suites,...a.plans,...a.logs].forEach(x=>x.scope=-1)
+ const origin=get('origin')==='child'?1:0
+ if(origin&&a.groups.includes(dir))return '新目录与已有目录重名，请更换名称'
+ a.children=['公共用例'];a.owners=a.data.map(()=>origin);a.dirs=a.groups.map((_,i)=>i?origin:-1)
+ if(origin){a.groups.push('公共功能');a.dirs.push(0)}
+ a.info.forEach(x=>x.scope=origin);[...a.suites,...a.plans,...a.logs].forEach(x=>x.scope=-1)
  }
  a.children.push(name);a.groups.push(dir);a.dirs.push(a.children.length-1)
  pageIndex=1;switchProject();child.value=a.children.length-1;changeScope()
@@ -104,23 +173,24 @@ function toggleHub(){
 
 
 hub.addEventListener('focusout',e=>{if(e.relatedTarget&&!hub.contains(e.relatedTarget))closeHub()})
-function chooseParent(i){project.selectedIndex=i;switchProject();parents.children[i].focus({preventScroll:true})}
-function navigateScope(i){closeHub();trigger.focus();child.value=i;changeScope()}
+function chooseParent(i){if(draftView&&!confirm('切换项目会清除未保存的编辑，继续吗？'))return;project.selectedIndex=i;switchProject();parents.children[i].focus({preventScroll:true})}
+function navigateScope(i){if(draftView&&!confirm('切换子项目会清除未保存的编辑，继续吗？'))return;closeHub();trigger.focus();child.value=i;changeScope()}
 function syncNav(){
  mark.textContent=Array.from(project.value)[0]
  trail.textContent=project.value+(current.children?'  /  '+(scope<0?'全部子项目':current.children[scope]):'')
  parents.innerHTML=join([...project.options],(x,i)=>'<button class="'+(i===project.selectedIndex?'active':'')+'" data-click="chooseParent('+i+')">'+icon('box')+esc(x.text)+'</button>')
- branches.innerHTML=current.children?join(['全部子项目',...current.children],(n,j)=>'<button class="'+(scope===j-1?'active':'')+'" data-click="navigateScope('+(j-1)+')">'+icon(j===0?'grid':j===1?'box':'folder')+esc(n)+'<b>'+data.filter((d,i)=>!d[10]&&(!j||own(i)===j-1)).length+'</b></button>'):'<small>暂无子项目</small>'
+ branches.innerHTML=current.children?join(['全部子项目',...current.children],(n,j)=>'<button class="'+(scope===j-1?'active':'')+'" data-click="navigateScope('+(j-1)+')">'+icon(j===0?'grid':j===1?'box':'folder')+esc(n)+(current.archivedChildren?.includes(j-1)?' · 已归档':'')+'<b>'+data.filter((d,i)=>!d[10]&&(!j||own(i)===j-1)).length+'</b></button>'):'<small>暂无子项目</small>'
  heading.textContent=titles[pageIndex]
  total.textContent=[needs,current.data,current.suites,current.plans,current.logs][pageIndex].filter((x,k)=>pageIndex===1?!!x[10]===(stateFilter.value==="回收站")&&visible(own(k)):!current.children||scope<0||(pageIndex===1?visible(own(k)):(pageIndex===0?current.info[k]:x).scope===scope)).length
 }
-function changeScope(){draftView=null;draftNotice.hidden=true;modeFilter.value=stateFilter.value="";moduleFilter.value="";receipt.hidden=true;
+function changeScope(){quick='';sortKey='';draftView=null;draftNotice.hidden=true;modeFilter.value=stateFilter.value="";moduleFilter.value="";receipt.hidden=true;
  scope=current.children?+child.value:-1;group=0;selected.clear();priority.value=q.value=''
  hint.textContent=!current.children?'当前项目暂无子项目，可点击上方「＋ 新建子项目」添加。':scope<0?'汇总全部子项目。新建用例时按目录确定归属，可跨子项目组建套件。':scope===0?'公共用例由项目统一维护，所有子项目均可引用。':'当前显示'+current.children[scope]+'及公共用例。公共用例可加入套件，请在公共用例库维护。'
  refreshNeeds();show(pageIndex)
 }
 let group=0,selected=new Set(),added,groups,data,needs,links,prefix,version
 function switchProject(){
+ hub.hidden=false;root.querySelector('.case-heading').hidden=false
 ;({added,groups,data,needs,links,prefix,version}=projects[project.selectedIndex])
 group=0;selected.clear();priority.value=q.value=''
 current=projects[project.selectedIndex];child.hidden=true
@@ -178,9 +248,15 @@ function toggleFilters(open) {
  filterBox.hidden = !open
  filterToggle.setAttribute('aria-expanded', String(open))
  updateFilterTags()
+ if(quick){
+  const chip=document.createElement('button')
+  chip.textContent=quick+' ×';chip.onclick=()=>{quick='';sortKey='';render()}
+  activeFilters.append(chip);activeFilters.hidden=false
+ }
 }
 filterToggle.onclick = () => toggleFilters(filterBox.hidden)
 function clearCaseFilters(){
+ quick='';sortKey=''
  for(const field of filterInputs) field.value=''
  q.value=''
  group=0
@@ -198,6 +274,11 @@ pageSelect.onchange = () => {
 }
 function updateCaseTools(){
  updateFilterTags()
+ if(quick){
+  const chip=document.createElement('button')
+  chip.textContent=quick+' ×';chip.onclick=()=>{quick='';sortKey='';render()}
+  activeFilters.append(chip);activeFilters.hidden=false
+ }
  const n=filterInputs.filter(el=>el.value).length
  listElement('filterCount').textContent=n?' · '+n:''
  filterToggle.classList.toggle('on',n>0)
@@ -211,24 +292,97 @@ function updateCaseTools(){
  listElement('exportList').disabled=!selected.size&&!rows.querySelector('input')
  listElement('exportList').textContent=selected.size?'导出所选':'导出 JSON'
 }
-function render(){
+let quick='',sortKey='',descending=false,pageNo=1,matched=[],hiddenColumns=new Set()
+const pager=document.createElement('span')
+count.after(pager)
+function more(){
+ const labels=['编号','用例标题','所属模块','关联需求','优先级','维护人','用例状态','执行方式']
+ const options=['我的用例','最近编辑','待评审','未关联需求','未执行','回收站']
+ openPanel('用例工具','<h3>快捷筛选</h3>'+join(options,(v,i)=>btn(v,'quickView('+i+')'))+
+ '<h3>导出</h3>'+btn('导出 Excel','excelExport()')+'<p>优先导出勾选项，未勾选时导出全部筛选结果。</p>'+
+ '<h3>维护</h3>'+btn('目录、模块与子项目','manageTree()')+
+ '<h3>显示列</h3>'+join(labels,(n,i)=>i===1?'':check('column',i+1,n,!hiddenColumns.has(i+1)))+
+ '<small>点击表头排序，拖动表头右侧调整列宽。</small>')
+ panel.querySelectorAll('[name=column]').forEach(el=>el.onchange=()=>{
+  if(el.checked)hiddenColumns.delete(+el.value);else hiddenColumns.add(+el.value)
+  render()
+ })
+}
+function quickView(i){
+ panel.close();selected.clear();group=0;clearCaseFilters()
+ if(i===0)quick='我的用例'
+ if(i===1){sortKey='最近编辑';descending=true;quick='最近编辑'}
+ if(i===2)stateFilter.value='待评审'
+ if(i===3)req.value='-1'
+ if(i===4)quick='未执行'
+ if(i===5)stateFilter.value='回收站'
+ render()
+}
+function changePage(delta){pageNo+=delta;render(true)}
+function layoutList(){
+ for(const tr of rows.closest('table').rows)if(tr.cells.length>1)for(const cell of tr.cells)cell.hidden=hiddenColumns.has(cell.cellIndex)
+ pager.innerHTML=matched.length>50?btn('上一页','changePage(-1)')+pageNo+' / '+Math.ceil(matched.length/50)+btn('下一页','changePage(1)'):''
+}
+const tableHead=rows.closest('table').tHead.rows[0]
+for(const th of [...tableHead.cells].slice(1)){
+ const key=th.textContent
+ const button=document.createElement('button')
+ button.textContent=key
+ button.onclick=()=>{
+  descending=sortKey===key&&!descending;sortKey=key
+  for(const b of tableHead.querySelectorAll('button'))b.textContent=b.dataset.title
+  button.textContent=key+(descending?' ↓':' ↑');render()
+ }
+ button.dataset.title=key
+ const grip=document.createElement('span')
+ grip.className='resizeCol'
+ grip.onpointerdown=e=>{
+  const x=e.clientX,start=th.offsetWidth
+  grip.setPointerCapture(e.pointerId)
+  grip.onpointermove=ev=>th.style.width=th.style.minWidth=Math.max(75,start+ev.clientX-x)+'px'
+  grip.onlostpointercapture=()=>grip.onpointermove=null
+ }
+ th.replaceChildren(button,grip)
+}
+function sortValue(i){
+ const d=data[i]
+ return ({'编号':i,'用例标题':d[1],'所属模块':d[8],'关联需求':links[i].map(n=>needs[n]).join(),'优先级':d[2],'维护人':d[3],'用例状态':caseState(d),'执行方式':meta(d).mode,'最近编辑':d[11]?.[0]?.timestamp||0})[sortKey]??i
+}
+function restoreMany(){
+ const ids=[...selected]
+ if(ids.some(i=>data.some((x,j)=>i!==j&&(!x[10]||selected.has(j))&&x[0]===data[i][0]&&x[1].toLowerCase()===data[i][1].toLowerCase()&&x[8].toLowerCase()===data[i][8].toLowerCase())))return alert('存在同名用例，请逐条核对')
+ if(!confirm('恢复已选 '+ids.length+' 条用例？'))return
+ for(const i of ids)changeCase(i,'批量恢复',d=>d[10]=false)
+ selected.clear();render();persist()
+}
+function render(keepPage=false){
+if(keepPage!==true)pageNo=1
+matched=[]
 const previousModule=moduleFilter.value,choices=moduleNames(scope)
 moduleFilter.innerHTML='<option value="">全部模块</option>'+choices.map(m=>'<option value="'+esc(m)+'">'+esc(m)+'</option>').join('')
 if(choices.includes(previousModule))moduleFilter.value=previousModule
 syncNav()
 tree.innerHTML=groups.map((g,i)=>i&&!visible(current.dirs?.[i])?'':(current.children&&i&&current.dirs[i]!==current.dirs[i-1]?'<small>'+label(current.dirs[i])+'</small>':'')+'<button class="'+(group===i?'on':'')+'" data-click="selectGroup('+i+')"><b>'+data.filter((d,j)=>!!d[10]===(stateFilter.value==="回收站")&&visible(own(j))&&(!i||d[0]===i)).length+'</b>'+icon(i?'folder':'grid')+esc(g)+'</button>').join('')
 rows.innerHTML=''
+const executed=new Set(current.logs.map(l=>l[2].split(' ')[0]))
 data.forEach(([g,t,p,u,c,s,e,draft],i)=>{
+if(quick==='我的用例'&&u!==actor||quick==='未执行'&&executed.has(idOf(i)))return
 if(!visible(own(i)))return
 const state=caseState(data[i]),mode=meta(data[i]).mode
 if(modeFilter.value&&mode!==modeFilter.value)return
 if(stateFilter.value==='回收站'?!data[i][10]:data[i][10]||stateFilter.value&&state!==stateFilter.value)return
-let id=prefix+(101+i)
+let id=idOf(i)
 let names=links[i].map(k=>needs[k])
 if(req.value==='-1'?names.length:req.value!==''&&!links[i].includes(+req.value))return
 if(moduleFilter.value&&moduleFilter.value!==data[i][8]||group&&group!==g||priority.value&&priority.value!==p||!(id+t+data[i][8]+names.join(' ')).toLowerCase().includes(q.value.trim().toLowerCase()))return
+matched.push(i)
+})
+if(sortKey)matched.sort((a,b)=>(descending?-1:1)*String(sortValue(a)).localeCompare(String(sortValue(b)),'zh-CN',{numeric:true}))
+pageNo=Math.max(1,Math.min(pageNo,Math.ceil(matched.length/50)))
+matched.slice((pageNo-1)*50,pageNo*50).forEach(i=>{
+const [g,t,p,u]=data[i],id=idOf(i),state=caseState(data[i]),mode=meta(data[i]).mode,names=links[i].map(k=>needs[k])
 let r=rows.insertRow()
-r.innerHTML='<td><input type="checkbox" '+(data[i][10]?'disabled':selected.has(i)?'checked':'')+'></td><td><small>'+id+'</small></td><td></td><td>'+(names.map(esc).join('<br>')||'未关联')+'</td><td><i class="'+p+'">'+p+'</i></td><td>'+u+'</td><td class="life" data-life="'+state+'">'+state+'</td><td class="execution">'+modeLabels[mode]+'</td>'
+r.innerHTML='<td><input type="checkbox" '+(data[i][10]&&scope>0&&!own(i)?'disabled':selected.has(i)?'checked':'')+'></td><td><small>'+id+'</small></td><td></td><td>'+(names.map(esc).join('<br>')||'未关联')+'</td><td><i class="'+p+'">'+p+'</i></td><td>'+esc(u)+'</td><td class="life" data-life="'+state+'">'+state+'</td><td class="execution">'+modeLabels[mode]+'</td>'
 const versionLink=document.createElement('button')
 versionLink.className='versionLink';versionLink.textContent='v'+meta(data[i]).v+' · 记录';versionLink.title='查看编辑记录'
 versionLink.onclick=e=>{e.stopPropagation();historyOf(i)}
@@ -248,14 +402,14 @@ r.onclick=a=>{
 if(!rows.rows.length){
  const empty=rows.insertRow().insertCell()
  empty.colSpan=9;empty.className='empty-case'
- const filtered=group||q.value||filterInputs.some(field=>field.value)
+ const filtered=quick||group||q.value||filterInputs.some(field=>field.value)
  empty.textContent=filtered?'没有符合条件的用例':'当前范围暂无用例'
  const next=document.createElement('button')
  next.textContent=filtered?'清除筛选':'新建用例'
- next.onclick=filtered?clearCaseFilters:()=>createCase()
+ next.disabled=!filtered&&!can('edit');next.onclick=filtered?clearCaseFilters:()=>createCase()
  empty.append(next)
 }
-updateSelection()
+layoutList();updateSelection()
 }
 function updateSelection(){
  updateCaseTools()
@@ -282,7 +436,11 @@ function updateSelection(){
    warning.append(keep)
   }
  }
- count.textContent='当前 '+rows.querySelectorAll('input').length+' 条'
+ count.textContent='共 '+matched.length+' 条'
+ const trash=stateFilter.value==='回收站'
+ for(const b of batch.querySelectorAll('[data-click="batchEdit()"],[data-click="copyAcross()"]'))b.hidden=trash
+ listElement('restoreMany').hidden=!trash
+ add.hidden=trash;if(trash){promote.hidden=true;const warn=batch.querySelector('[role=status]');if(warn)warn.hidden=true}
 }
 let draftView=null
 function outsidePanel(e){
@@ -301,7 +459,7 @@ const platformsFor=()=>current.platforms||(current===erp?['Chrome','Edge']:proje
 function meta(d){return d[9]||{v:1,steps:[[d[5],d[6]]],mode:'AI',fixture:'',platforms:platformsFor(),history:[]}}
 function spec(i){
  const d=data[i],m=meta(d)
- return {id:idOf(i),status:caseState(d),version:m.v,title:d[1],folder:groups[d[0]],module:d[8],scope:current.children?current.children[own(i)]:project.value,priority:d[2],precondition:d[4],mode:m.mode,fixture:m.fixture,platforms:m.platforms,requirements:links[i].map(k=>needs[k]),steps:m.steps.map(([action,expected])=>({action,expected}))}
+ return {id:idOf(i),owner:d[3],status:caseState(d),version:m.v,title:d[1],folder:groups[d[0]],module:d[8],scope:current.children?current.children[own(i)]:project.value,priority:d[2],precondition:d[4],mode:m.mode,fixture:m.fixture,platforms:m.platforms,requirements:links[i].map(k=>needs[k]),steps:m.steps.map(([action,expected])=>({action,expected}))}
 }
 function revision(i){return {v:meta(data[i]).v+1}}
 function auditSnapshot(i){return {...spec(i),archived:data[i][10]?'回收站':'用例库'}}
@@ -309,23 +467,23 @@ function auditRows(i){
  const d=data[i]
  return d[11]??=[{time:'初始示例',actor:d[3],action:'创建用例',note:'',snap:auditSnapshot(i)}]
 }
-function logCase(i,action,note='',actor='我'){
+function logCase(i,action,note='',by=actor){
  const d=data[i],snap=auditSnapshot(i)
  const entries=d[11]??=[]
- entries.unshift({snap,time:new Date().toLocaleString('zh-CN',{hour12:false}),actor,action,note})
+ entries.unshift({snap,timestamp:Date.now(),time:new Date().toLocaleString('zh-CN',{hour12:false}),actor:by,actorId,action,note})
 }
 function displayFields(s){
- const values={'用例标题':s.title,'目录':s.folder,'所属模块':s.module,'用例状态':s.status,'执行方式':modeLabels[s.mode],'优先级':s.priority,'适用平台':s.platforms.join('、'),'前置条件':s.precondition,'测试数据标识':s.fixture,'关联需求':s.requirements.join('、'),'存放位置':s.archived}
+ const values={'维护人':s.owner,'用例标题':s.title,'目录':s.folder,'所属模块':s.module,'用例状态':s.status,'执行方式':modeLabels[s.mode],'优先级':s.priority,'适用平台':s.platforms.join('、'),'前置条件':s.precondition,'测试数据标识':s.fixture,'关联需求':s.requirements.join('、'),'存放位置':s.archived}
  s.steps.forEach((step,j)=>{values['步骤 '+(j+1)+' · 操作']=step.action;values['步骤 '+(j+1)+' · 预期']=step.expected})
  return values
 }
 function auditHTML(i){
  const list=auditRows(i)
- return '<div class="historyList" hidden><small>仅记录已保存的变更 · 本地示例刷新后重置</small>'+join(list,(entry,k)=>{
+ return '<div class="historyList" hidden><small>按版本显示已提交的变更</small>'+join(list,(entry,k)=>{
  const next=displayFields(entry.snap),prev=k+1<list.length?displayFields(list[k+1].snap):{}
  const changes=[...new Set([...Object.keys(next),...Object.keys(prev)])].filter(key=>prev[key]!==next[key])
- return '<div class="event"><strong>v'+entry.snap.version+'　'+esc(entry.action)+'</strong><small>'+esc(entry.actor)+'　·　'+esc(entry.time)+'</small>'+(entry.note?'<p>'+esc(entry.note)+'</p>':'')+
- '<details '+(!k?'open':'')+'><summary>'+(list[k+1]?'变更 '+changes.length+' 项':'初始内容')+'</summary>'+join(changes,key=>'<div class="delta"><b>'+esc(key)+'</b>'+(list[k+1]?'<div class="before">原　'+esc(prev[key]||'—')+'</div>':'')+'<div class="after">'+(list[k+1]?'新　':'')+esc(next[key]||'—')+'</div></div>')+'</details></div>'
+ return '<div class="event"><strong>v'+esc(entry.snap.version)+'　'+esc(entry.action)+'</strong><small>'+esc(entry.actor)+'　·　'+esc(entry.time)+'</small>'+(entry.note?'<p>'+esc(entry.note)+'</p>':'')+
+ (k&&!data[i][10]&&!(scope>0&&!own(i))?btn('恢复此版本','restoreVersion('+i+','+k+')'):'')+'<details '+(!k?'open':'')+'><summary>'+(list[k+1]?'变更 '+changes.length+' 项':'初始内容')+'</summary>'+join(changes,key=>'<div class="delta"><b>'+esc(key)+'</b>'+(list[k+1]?'<div class="before">原　'+esc(prev[key]||'—')+'</div>':'')+'<div class="after">'+(list[k+1]?'新　':'')+esc(next[key]||'—')+'</div></div>')+'</details></div>'
  })+'</div>'
 }
 function caseTab(history){
@@ -399,7 +557,7 @@ function editCase(i,ids=[],copy=false){
  }
  draftView=null
  const old=i>=0,d=old?data[i]:[group,'','P1','我','','','',true,moduleFilter.value],m=meta(d),active=old&&!copy
- const ro=active&&scope>0&&own(i)===0
+ const ro=!can('edit')||current.archivedChildren?.includes(scope)||active&&scope>0&&own(i)===0
  if(old)ids=links[i]
  const at=active?own(i):scope<0&&ids.length?current.info[ids[0]].scope:scope
  const options=join(groups,(g,k)=>!k||current.children&&at>=0&&current.dirs[k]!==at?'':'<option value="'+k+'" '+(d[0]===k?'selected':'')+'>'+(current.children?label(current.dirs[k])+' / ':'')+esc(g)+'</option>')
@@ -451,11 +609,11 @@ function editCase(i,ids=[],copy=false){
  if(data.some((x,k)=>!(active&&k===i)&&!x[10]&&x[0]===g&&x[1].trim().toLowerCase()===name.toLowerCase()&&x[8].toLowerCase()===mod.toLowerCase()))return fail('该目录和模块下已存在同名用例。')
  const status=e.submitter?.value==='draft'?'草稿':get('lifecycle')
  const draft=status==='草稿'?true:status==='可用'?false:status,rev=active?revision(i):{v:1,history:[]}
- const item=[g,name,get('priority'),active?d[3]:'我',get('before'),...steps[0],draft,mod,{...rev,steps,platforms,mode:get('mode'),fixture:get('fixture')}]
+ const item=[g,name,get('priority'),active?d[3]:actor,get('before'),...steps[0],draft,mod,{...rev,steps,platforms,mode:get('mode'),fixture:get('fixture')}]
  draftView=null
  if(active){
   const before=auditSnapshot(i),prior=links[i]
-  item[10]=d[10];item[11]=auditRows(i)
+  item[10]=d[10];item[11]=auditRows(i);item[12]=idOf(i)
   data[i]=item;links[i]=readLinks()
   if(JSON.stringify({...auditSnapshot(i),version:before.version})===JSON.stringify(before)){
    data[i]=d;links[i]=prior
@@ -488,7 +646,8 @@ function archiveCase(i){
  const d=data[i]
  if(current.suites.some(s=>s.ids.includes(i)))return openPanel('用例仍在使用','请先从以下套件移除该用例。<p>'+esc(current.suites.filter(s=>s.ids.includes(i)).map(s=>s.name).join('、'))+'</p>')
  if(d[10]&&data.some(x=>!x[10]&&x[0]===d[0]&&x[1].toLowerCase()===d[1].toLowerCase()&&x[8].toLowerCase()===d[8].toLowerCase()))return openPanel('无法恢复','该模块已有同名用例。')
- draftView=null;auditRows(i);d[9]={...meta(d),...revision(i)};d[10]=!d[10];logCase(i,d[10]?"移入回收站":"恢复用例");selected.delete(i);panel.close();render()
+ const reason=d[10]?'':prompt('移入回收站的原因（选填）','');if(reason===null)return
+ draftView=null;auditRows(i);d[9]={...meta(d),...revision(i)};d[10]=!d[10];logCase(i,d[10]?"移入回收站":"恢复用例",reason);selected.delete(i);panel.close();render()
 }
 function batchReady(){
  const candidates=[...selected].filter(i=>data[i][7]===true&&!(scope>0&&own(i)===0))
@@ -503,8 +662,143 @@ function batchReady(){
 function downloadFile(name,body,type='application/json'){
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([body],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500)
 }
+function changeCase(i,title,change,note=''){
+ const d=data[i]
+ auditRows(i)
+ d[9]={...meta(d),...revision(i)}
+ change(d)
+ logCase(i,title,note)
+ if(draftView?.item===d)draftView=null
+}
+function restoreVersion(i,k){
+ const d=data[i],snap=d[11][k].snap
+ if(d[10]||scope>0&&!own(i))return
+ const dir=groups.findIndex((g,j)=>j&&g===snap.folder&&(!current.children||current.dirs[j]===own(i)))
+ const refs=snap.requirements.map(n=>needs.findIndex(v=>v.split(' ')[0]===n.split(' ')[0]))
+ if(dir<1||refs.some(n=>n<0||!visible(current.info[n].scope,own(i)))||data.some((v,j)=>j!==i&&!v[10]&&v[0]===dir&&v[1].toLowerCase()===snap.title.toLowerCase()&&v[8].toLowerCase()===snap.module.toLowerCase()))return alert('目录或需求已变化，或存在同名用例，请手动核对。')
+ if(!confirm('将 v'+snap.version+' 恢复为新的待评审版本？'))return
+ changeCase(i,'恢复历史版本',row=>{
+  const steps=snap.steps.map(s=>[s.action,s.expected])
+  row.splice(0,9,dir,snap.title,snap.priority,snap.owner||row[3],snap.precondition,...steps[0],'待评审',snap.module)
+  Object.assign(row[9],{steps,mode:snap.mode,fixture:snap.fixture,platforms:snap.platforms})
+  links[i]=refs
+ },'来源 v'+snap.version)
+ panel.close();render()
+}
+function batchEdit(){
+ const ids=[...selected]
+ if(!ids.length)return
+ if(ids.some(i=>scope>0&&!own(i)))return alert('请在公共用例库中维护公共用例。')
+ const select=(title,key,options)=>'<label>'+title+'<select name="'+key+'"><option value="">保持不变</option>'+options+'</select></label>'
+ const options=(list,include=()=>true)=>join(list,(v,j)=>include(j)?'<option value="'+j+'">'+esc(v)+'</option>':'')
+ form('批量维护 · '+ids.length+' 条','<p>包含隐藏的已选项，提交前请核对编号。</p><small>'+ids.map(idOf).join('、')+'</small>'+
+ select('优先级','priority',options(['P0','P1','P2','P3']))+field('模块（选填）','module','',false)+field('维护人（选填）','owner','',false)+
+ select('移动至','dir',options(groups.map((g,j)=>current.children?current.children[current.dirs[j]]+' / '+g:g),j=>j>0&&visible(current.dirs?.[j])&&!(scope>0&&!current.dirs[j])))+
+ select('追加关联需求','need',options(needs,j=>visible(current.info[j].scope))),get=>{
+  const proposed=new Map()
+  const seen=new Set()
+  for(const [i,d] of data.entries()){
+   if(d[10])continue
+   let g=d[0],m=d[8]
+   if(selected.has(i)){
+    g=+get('dir')||g;m=get('module')||m
+    const at=current.dirs?.[g],refs=[...new Set([...links[i],...(get('need')?[+get('need')]:[])])]
+    if(m.length>60||refs.some(n=>!visible(current.info[n].scope,at)))return idOf(i)+' 的模块过长或需求与目标范围不符'
+    if(current.suites.some(s=>s.ids.includes(i)&&!visible(at,s.scope)))return idOf(i)+' 仍被原子项目的套件引用'
+    proposed.set(i,{g,m,refs,at})
+   }
+   const key=JSON.stringify([g,m,d[1]]).toLowerCase()
+   if(seen.has(key))return '目标目录和模块存在同名用例'
+   seen.add(key)
+  }
+  for(const [i,{g,m,refs,at}] of proposed)changeCase(i,'批量维护',d=>{
+   d[0]=g;d[8]=m;links[i]=refs
+   if(current.owners)current.owners[i]=at
+   if(get('owner'))d[3]=get('owner')
+   if(get('priority'))d[2]='P'+get('priority')
+  })
+  selected.clear()
+ })
+}
+function copyAcross(){
+ const ids=[...selected]
+ form('复制 '+ids.length+' 条用例','<p>复制为草稿，不沿用原需求关联及执行记录。</p><label>目标目录<select name="dest">'+join(projects,(p,j)=>join(p.groups,(g,k)=>k?'<option value="'+j+','+k+'">'+esc([p.name,p.children?.[p.dirs?.[k]],g].filter(Boolean).join(' / '))+'</option>':''))+'</select></label>',get=>{
+  const [j,g]=get('dest').split(',').map(Number),p=projects[j]
+  const incoming=ids.map(i=>{
+   const row=structuredClone(data[i].slice(0,10))
+   row[0]=g;row[3]=actor;row[7]=true;row[9]={...structuredClone(meta(data[i])),v:1,history:[]}
+   return row
+  })
+  const all=p.data.filter(d=>!d[10]&&d[0]===g).concat(incoming)
+  if(new Set(all.map(d=>JSON.stringify([d[1],d[8]]).toLowerCase())).size!==all.length)return '目标模块存在同名用例'
+  if(p.platforms&&incoming.some(d=>d[9].platforms.some(os=>!p.platforms.includes(os))))return '目标项目不支持所选用例的平台'
+  const sources=ids.map(idOf)
+  project.selectedIndex=j;switchProject()
+  group=g
+  incoming.forEach((d,k)=>{data.push(d);links.push([]);p.owners?.push(p.dirs[g]);logCase(data.length-1,'跨目录复制',sources[k])})
+ })
+}
+function suiteAction(k,op){
+ const s=current.suites[k]
+ if(op===0){
+  if(!confirm('删除套件「'+s.name+'」？历史计划和用例将保留。'))return
+  current.suites.splice(k,1)
+ }else if(op===1)current.suites.push({...structuredClone(s),archived:false,name:s.name+' · 副本'})
+ else s.archived=!s.archived
+ show(2);persist()
+}
+function manageTree(){
+ const dirs=join(groups,(g,i)=>i&&visible(current.dirs?.[i])?'<option value="'+i+'">'+esc((current.children?current.children[current.dirs[i]]+' / ':'')+g)+'</option>':'')
+ form('管理目录与模块','<label>目录<select name="dir">'+dirs+'</select></label><label>操作<select name="op"><option>重命名目录</option><option>上移目录</option><option>下移目录</option><option>删除空目录</option><option>重命名模块</option>'+(scope>0?'<option>重命名子项目</option><option>归档或恢复子项目</option><option>删除空子项目</option>':'')+'</select></label><label>模块（重命名时使用）<select name="module">'+join(moduleNames(scope),m=>'<option>'+esc(m)+'</option>')+'</select></label>'+field('新名称','title','',false),get=>{
+  const j=+get('dir'),name=get('title'),op=get('op'),at=current.dirs?.[j]
+  if(op.startsWith('重命名')&&(!name||name.length>60))return '请填写 1 至 60 字的新名称'
+  if(op==='重命名模块'){
+   if(!can('edit')||!get('module')||moduleNames(scope).includes(name))return '请检查编辑权限和模块名称'
+   data.forEach((d,i)=>{if((scope<0||own(i)===scope)&&d[8]===get('module'))changeCase(i,'重命名模块',row=>row[8]=name)})
+  }else if(op==='重命名子项目'){
+   if(current.children.includes(name))return '子项目重名'
+   current.children[scope]=name;child.options[scope+1].text=name
+  }else if(op==='归档或恢复子项目'){
+   current.archivedChildren??=[]
+   current.archivedChildren=current.archivedChildren.includes(scope)?current.archivedChildren.filter(n=>n!==scope):[...current.archivedChildren,scope]
+  }else if(op==='删除空子项目'){
+   if(current.owners.includes(scope)||[...current.info,...current.suites,...current.plans,...current.logs].some(x=>x.scope===scope))return '请先处理子项目中的用例、需求、套件和执行记录（含回收站）'
+   if(!confirm('确认删除空子项目及其目录？'))return '已取消'
+   for(let k=groups.length-1;k>0;k--)if(current.dirs[k]===scope)dropDirectory(k)
+   current.children.splice(scope,1)
+   for(const list of [current.owners,current.dirs])list.forEach((n,i)=>{if(n>scope)list[i]--})
+   for(const x of [...current.info,...current.suites,...current.plans,...current.logs])if(x.scope>scope)x.scope--
+   current.archivedChildren=current.archivedChildren?.filter(n=>n!==scope).map(n=>n>scope?n-1:n)
+   switchProject()
+  }else if(op==='重命名目录'){
+   if(groups.some((g,i)=>g===name&&current.dirs?.[i]===at))return '目录重名'
+   groups[j]=name
+  }else if(op==='删除空目录'){
+   if(data.some(d=>d[0]===j)||groups.filter((_,i)=>i&&current.dirs?.[i]===at).length<2)return '不能删除含有用例或范围内最后一个目录'
+   dropDirectory(j)
+  }else{
+   const to=j+(op==='上移目录'?-1:1)
+   if(to<1||to>=groups.length||current.dirs?.[to]!==at)return '只能在同一范围内排序'
+   ;[groups[j],groups[to]]=[groups[to],groups[j]]
+   data.forEach(d=>{d[0]=d[0]===j?to:d[0]===to?j:d[0]})
+  }
+  group=0
+ })
+}
+function dropDirectory(k){
+ groups.splice(k,1);current.dirs?.splice(k,1)
+ data.forEach(d=>{if(d[0]>k)d[0]--})
+}
+function excelExport(){
+ const ids=selected.size?[...selected]:matched
+ const rows=ids.map(i=>{
+  const s=spec(i)
+  return [s.title,s.priority,s.precondition,s.steps.map(t=>t.action).join('||'),s.steps.map(t=>t.expected).join('||'),s.requirements.map(n=>n.split(' ')[0]).join(','),s.module,s.mode,s.platforms.join(','),s.fixture,s.id,s.folder,s.owner,s.status,s.version]
+ })
+ downloadFile('Horizon-cases.xlsx',workbook([[...columns,'编号','目录','维护人','状态','版本'],...rows]),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+}
 function exportCases(){
- const ids=selected.size?[...selected]:[...rows.querySelectorAll('input')].map(x=>+x.dataset.index)
+ const ids=selected.size?[...selected]:matched
  downloadFile('Horizon-cases.json',JSON.stringify(ids.map(spec),null,2))
 }
 function folder(){
@@ -518,8 +812,8 @@ let current,pageIndex=1
 const titles=['需求管理','用例库','执行套件','AI 执行','执行记录']
 const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const join=(list,fn)=>list.map(fn).join('')
-const btn=(name,code)=>'<button data-click="'+code+'">'+name+'</button>'
-const idOf=i=>prefix+(101+i)
+const btn=(name,code)=>'<button data-click="'+esc(code)+'">'+esc(name)+'</button>'
+const idOf=i=>data[i][12]??=prefix+(101+i)
 const check=(key,i,label,on)=>'<label><input type="checkbox" name="'+key+'" value="'+i+'" '+(on?'checked':'')+'>'+esc(label)+'</label>'
 if (examples) {
 for(const item of projects){
@@ -554,9 +848,18 @@ function show(i){
  if(i===0)table('需求 版本 负责人 关联用例 可用且自动执行 操作',needs,(n,k)=>{
  const matches=data.filter((d,j)=>!d[10]&&visible(own(j))&&links[j].includes(k)),total=matches.length
  const eligible=matches.filter(d=>!d[7]&&meta(d).mode==='AI').length
- return [esc(n),esc(info[k].ver),esc(info[k].owner),total?btn(total+' 条','filtered('+k+')'):'<i>待补充</i>',eligible+' / '+total,btn('详情','requirement('+k+')')+' '+btn('新建用例','fromRequirement('+k+')')]
+ return [esc(n),esc(info[k].ver),esc(info[k].owner),total?btn(total+' 条','filtered('+k+')'):'<i>待补充</i>',eligible+' / '+total,btn('详情','requirement('+k+')')+' '+(info[k].retired?'<small>已废弃</small>':btn('新建用例','fromRequirement('+k+')'))]
  })
- if(i===2)table('套件名称 用例数 用例范围 操作',suites,(x,k)=>[esc(x.name),x.ids.length,x.ids.map(idOf).join(' · '),btn('编辑','editSuite('+k+')')+' '+btn('创建计划','makePlan('+k+')')])
+ if(i===0&&needs.length){
+  const targets=needs.map((_,k)=>k).filter(k=>!info[k].retired&&(!current.children||scope<0||info[k].scope===scope))
+  const covered=new Set(),automated=new Set()
+  data.forEach((d,j)=>{if(!d[7]&&!d[10]&&visible(own(j)))for(const n of links[j]){covered.add(n);if(meta(d).mode==='AI')automated.add(n)}})
+  const hits=targets.filter(n=>covered.has(n)).length
+  const summary=document.createElement('p')
+  summary.textContent='有效需求 '+targets.length+'　可用用例覆盖 '+hits+' / '+targets.length+(targets.length?'（'+Math.round(hits*100/targets.length)+'%）':'')+'　自动化覆盖 '+targets.filter(n=>automated.has(n)).length+'　未覆盖 '+(targets.length-hits)
+  board.prepend(summary)
+ }
+ if(i===2)table('套件名称 用例数 用例范围 操作',suites,(x,k)=>[esc(x.name)+(x.versions?.some((v,j)=>v!==meta(data[x.ids[j]]).v)?'<small>用例已更新</small>':''),x.ids.length,x.ids.map(idOf).join(' · '),btn('编辑','editSuite('+k+')')+' '+(x.archived?'<small>已归档</small>':btn('创建计划','makePlan('+k+')'))+btn('复制','suiteAction('+k+',1)')+btn(x.archived?'恢复':'归档','suiteAction('+k+',2)')+btn('删除','suiteAction('+k+',0)')])
  if(i===3)plansView()
  if(i===4)table('时间 计划 用例 平台 来源 结果 证据',logs,x=>[...x.slice(0,6).map(esc),btn('查看详情','evidence('+plans.findIndex(p=>p.uid===x.plan)+','+x.index+')')],'暂无记录。进入 AI 执行并运行本地演练后查看。')
  labelBoardColumns()
@@ -567,7 +870,7 @@ function labelBoardColumns(){
   Array.from(row.cells).forEach((cell,index)=>cell.dataset.label=labels[index]||'操作')
  }
 }
-function filtered(k){modeFilter.value=stateFilter.value="";moduleFilter.value='';group=0;priority.value=q.value='';req.value=k;toggleFilters(true);show(1)}
+function filtered(k){quick='';modeFilter.value=stateFilter.value="";moduleFilter.value='';group=0;priority.value=q.value='';req.value=k;toggleFilters(true);show(1)}
 function form(title,html,save,label='保存'){
  openPanel(title,'<form>'+html+'<p class="warn"></p><button class="blue">'+label+'</button></form>')
  panel.querySelector('form').onsubmit=e=>{
@@ -581,29 +884,55 @@ function field(label,key,value='',required=true,type='text'){
  return '<label>'+label+'<input type="'+type+'" name="'+key+'" value="'+esc(value)+'" '+(required?'required':'')+'></label>'
 }
 function requirement(k=needs.length){
+ const original=JSON.stringify([needs[k],current.info[k]])
  let x=current.info[k]||{},id=prefix+'R'+String(k+1).padStart(2,'0')
  let at=x.scope??scope
-form(needs[k]?'编辑需求':'新建需求',(current.children&&k===needs.length&&scope<0?'<label>需求归属 <select name="area">'+join(current.children,(n,i)=>'<option value="'+i+'">'+(i?esc(n):'公共需求')+'</option>')+'</select></label>':'')+field('需求名称','title',needs[k]?.slice(id.length+1))+field('版本','ver',x.ver||version)+field('负责人','owner',x.owner||'我')+field('任务编号（选填）','task',x.task,false)+'需求描述<textarea name="body">'+esc(x.body||'')+'</textarea>验收标准<textarea name="criteria">'+esc(x.criteria||'')+'</textarea>',get=>{
+const related=data.flatMap((d,i)=>!d[10]&&links[i].includes(k)?[i]:[])
+ const coverage=related.length?'<h3>关联用例与最近结果</h3>'+join(related,i=>{
+  const l=current.logs.find(l=>l[2].startsWith(idOf(i)+' '))
+  return '<p>'+esc(idOf(i)+' · '+data[i][1]+' · '+(l?l[4]+' / '+l[5]:'未执行'))+'</p>'
+ }):''
+ form(needs[k]?'编辑需求':'新建需求',coverage+'<label>需求状态<select name="retired"><option value="">有效</option><option value="yes" '+(x.retired?'selected':'')+'>已废弃</option></select></label><small>修改或废弃后，关联的可用用例将转为待评审。</small>'+(current.children&&k===needs.length&&scope<0?'<label>需求归属 <select name="area">'+join(current.children,(n,i)=>'<option value="'+i+'">'+(i?esc(n):'公共需求')+'</option>')+'</select></label>':'')+field('需求名称','title',needs[k]?.slice(id.length+1))+field('版本','ver',x.ver||version)+field('负责人','owner',x.owner||actor)+field('任务编号（选填）','task',x.task,false)+'需求描述<textarea name="body">'+esc(x.body||'')+'</textarea>验收标准<textarea name="criteria">'+esc(x.criteria||'')+'</textarea>',get=>{
+ if(!can('edit'))return '仅有查看权限'
  if(!get('title'))return '请填写需求名称'
- needs[k]=id+' '+get('title');current.info[k]=Object.fromEntries(['ver','owner','task','body','criteria'].map(a=>[a,get(a)]));current.info[k].scope=at<0?+get("area"):at;refreshNeeds()
+ needs[k]=id+' '+get('title');current.info[k]=Object.fromEntries(['ver','owner','task','body','criteria'].map(a=>[a,get(a)]));current.info[k].scope=at<0?+get("area"):at
+ if(get('retired'))current.info[k].retired=true
+ if(x.ver&&JSON.stringify([needs[k],current.info[k]])!==original){
+  data.forEach((d,i)=>{if(!d[10]&&!d[7]&&links[i].includes(k))changeCase(i,'需求变更',row=>row[7]='待评审',id)})
+ }
+ refreshNeeds()
  })
+ if(!can('edit')||current.archivedChildren?.includes(scope))for(const el of panel.querySelector('form').elements)el.disabled=true
 }
 function makeSuite(ids=[],k=current.suites.length){
  let old=current.suites[k],at=old?.scope??scope;ids=old?.ids||ids
- form(old?'编辑套件':'新建套件',field('套件名称','title',old?.name)+'<fieldset><legend>可用用例</legend>'+join(data,(d,i)=>d[7]||d[10]||!visible(own(i),at)?'':check('ids',i,(current.children?.[own(i)]||project.value)+' · '+idOf(i)+' · '+d[8]+' · '+d[1],ids.includes(i)))+'</fieldset>',(get,all)=>{
+ form(old?'编辑套件':'新建套件',field('套件名称','title',old?.name)+'<fieldset><legend>可用用例 · 拖动调整执行顺序</legend>'+join([...ids,...data.map((_,i)=>i).filter(i=>!ids.includes(i))],i=>data[i][7]||data[i][10]||!visible(own(i),at)?'':check('ids',i,(current.children?.[own(i)]||project.value)+' · '+idOf(i)+' · '+data[i][8]+' · '+data[i][1],ids.includes(i)))+'</fieldset>',(get,all)=>{
  let ids=all('ids');if(!ids.length||!get('title'))return '请填写名称并选择用例'
- current.suites[k]={scope:at,name:get('title'),ids};selected.clear();pageIndex=2
+ current.suites[k]={...old,scope:at,name:get('title'),ids,versions:ids.map(i=>meta(data[i]).v)};selected.clear();pageIndex=2
  })
+ let source
+ for(const input of panel.querySelectorAll('[name=ids]')){
+  const row=input.closest('label')
+  row.draggable=true
+  row.ondragstart=e=>{source=row;e.dataTransfer.setData('text/plain',input.value)}
+  row.ondragover=e=>e.preventDefault()
+  row.ondrop=e=>{
+   e.preventDefault()
+   if(!source||row===source)return
+   if(e.clientY<row.getBoundingClientRect().top+row.offsetHeight/2)row.before(source)
+   else row.after(source)
+  }
+ }
 }
 function makePlan(k=current.suites.findIndex(x=>!current.children||scope<0||x.scope===scope)){
  const platforms=platformsFor()
- if(!current.suites.some(x=>visible(x.scope)))return openPanel('暂无套件','先在用例库勾选用例并创建执行套件。')
+ if(!current.suites.some(x=>!x.archived&&visible(x.scope)))return openPanel('暂无套件','先在用例库勾选用例并创建执行套件。')
  const target=scope<0&&current.children?current.suites[k]?.scope??-1:scope
  form('新建 AI 执行计划',field('计划名称','title',project.value+' '+version+' 回归测试')+
  '<div class="cols">'+field('版本','ver',version)+field('轮次','round','第一轮')+'</div>'+
  (current.children&&scope<0?'<label>计划归属<select name="area">'+join(['全项目',...current.children],(v,i)=>'<option value="'+(i-1)+'" '+(i-1===target?'selected':'')+'>'+esc(v)+'</option>')+'</select></label>':'')+
- '<div class="cols"><label>目标环境<select name="env"><option>集成测试</option><option>预发布</option></select></label>'+field('复核人','owner','我')+'</div>'+field('版本构建号','build',version+'-test.1')+field('任务编号（选填）','task','',false)+
- '<fieldset><legend>执行套件 · 按用例和平台去重</legend>'+join(current.suites,(s,i)=>!visible(s.scope)?'':check('suite',i,(current.children?(s.scope<0?'全项目':current.children[s.scope])+' / ':'')+s.name+' · '+s.ids.length+' 条',i===k))+'</fieldset><div class="checks">'+join(platforms,(v,i)=>check('platform',i,v,!i))+'</div><p>创建时保存用例版本、操作、断言与需求。自动化执行器尚未连接，可导出任务或本地演练。</p>',(get,all)=>{
+ '<div class="cols"><label>目标环境<select name="env"><option>集成测试</option><option>预发布</option></select></label>'+field('复核人','owner',actor)+'</div>'+field('版本构建号','build',version+'-test.1')+field('任务编号（选填）','task','',false)+
+ '<fieldset><legend>执行套件 · 按用例和平台去重</legend>'+join(current.suites,(s,i)=>s.archived||!visible(s.scope)?'':check('suite',i,(current.children?(s.scope<0?'全项目':current.children[s.scope])+' / ':'')+s.name+' · '+s.ids.length+' 条',i===k))+'</fieldset><div class="checks">'+join(platforms,(v,i)=>check('platform',i,v,!i))+'</div><p>创建时保存用例版本、操作、断言与需求。自动化执行器尚未连接，可导出任务或本地演练。</p>',(get,all)=>{
  const suites=all('suite').map(i=>current.suites[i]),area=current.children&&scope<0?+get('area'):scope
  if(!get('title')||!get('owner')||!get('build')||!get('ver')||!get('round'))return '请补齐计划信息。'
  if(suites.some(s=>!visible(s.scope,area)))return '所选套件跨子项目，请将计划归属切换为全项目。'
@@ -636,7 +965,7 @@ function defaults(x){
 const toolsList=['环境与设备','执行器','安全策略','依赖与清理']
 function config(k,t=0){
  const x=current.plans[k],c=x.cfg,lock=!!x.source
- const number=(name,title,v)=>'<label>'+title+'<input type="number" required min="1" max="99999" name="'+name+'" value="'+v+'"></label>'
+ const number=(name,title,v)=>'<label>'+title+'<input type="number" required min="1" max="99999" name="'+name+'" value="'+esc(v)+'"></label>'
  const toggle=(n,title)=>'<label><input type="checkbox" name="'+n+'" '+(c[n]?'checked':'')+'>'+title+'</label>'
  const sections=[
  '<p>'+esc(x.env+' · '+x.build+' · '+c.targets.join(' / '))+'</p>'+field('测试站点或应用包名','target',c.target)+field('测试账号引用（不填写密码）','account',c.account)+'<small>仅供演练和任务说明。站点不会被访问。</small>',
@@ -676,7 +1005,7 @@ function report(k){
  const previous=current.plans.find(a=>a.uid===x.parent)
  const pct=n=>Math.round(n/all*100)+'%'
  const summary={plan:x.title,source:x.source||'未运行',status:x.status,items:all,passed:s.ok,failed:s.fail,blocked:s.blocked,pending:s.left,details:x.items.map(y=>({id:y.c.id,platform:y.platform,module:y.c.module,requirements:y.c.requirements,result:y.result,note:y.note,trace:y.trace}))}
- openPanel('自动化测试报告','<div class="agentHead"><strong>'+esc(x.title)+'</strong><span class="pill">'+summary.source+' · '+x.status+'</span></div><div class="metrics">'+join([['总执行项',all],['通过占比',pct(s.ok)],['失败',s.fail],['阻塞',s.blocked],['未执行',s.left]],a=>'<div><small>'+a[0]+'</small><strong>'+a[1]+'</strong></div>')+'</div><p>以全部执行项为分母。已关联需求 '+new Set(x.items.flatMap(y=>y.c.requirements)).size+' 条。'+(previous?'上一轮失败 '+stats(previous).fail+' 项。':'')+'</p><h3>模块结果</h3>'+join(modules,m=>{const list=x.items.filter(y=>y.c.module===m);return '<p>'+esc(m)+'　'+list.filter(y=>y.result==='通过').length+' / '+list.length+' 通过</p>'})+'<h3>异常与证据</h3>'+join(x.items,(y,j)=>y.result&&y.result!=='通过'?'<p>'+btn(esc(y.c.id+' · '+y.result),'evidence('+k+','+j+')')+' '+esc(y.note)+'</p>':'')+'<p>'+esc(x.cleanupStatus||'没有本地清理记录')+'</p><button id="saveSummary">导出报告 JSON</button>')
+ openPanel('自动化测试报告','<div class="agentHead"><strong>'+esc(x.title)+'</strong><span class="pill">'+esc(summary.source)+' · '+esc(x.status)+'</span></div><div class="metrics">'+join([['总执行项',all],['通过占比',pct(s.ok)],['失败',s.fail],['阻塞',s.blocked],['未执行',s.left]],a=>'<div><small>'+a[0]+'</small><strong>'+a[1]+'</strong></div>')+'</div><p>以全部执行项为分母。已关联需求 '+new Set(x.items.flatMap(y=>y.c.requirements)).size+' 条。'+(previous?'上一轮失败 '+stats(previous).fail+' 项。':'')+'</p><h3>模块结果</h3>'+join(modules,m=>{const list=x.items.filter(y=>y.c.module===m);return '<p>'+esc(m)+'　'+list.filter(y=>y.result==='通过').length+' / '+list.length+' 通过</p>'})+'<h3>异常与证据</h3>'+join(x.items,(y,j)=>y.result&&y.result!=='通过'?'<p>'+btn(esc(y.c.id+' · '+y.result),'evidence('+k+','+j+')')+' '+esc(y.note)+'</p>':'')+'<p>'+esc(x.cleanupStatus||'没有本地清理记录')+'</p><button id="saveSummary">导出报告 JSON</button>')
  root.getElementById('saveSummary').onclick=()=>downloadFile('report-'+x.uid+'.json',JSON.stringify(summary,null,2))
 }
 function finishLocal(x){
@@ -700,18 +1029,25 @@ function runView(k){
  board.dataset.view=x.uid
  const eligible=x.items.filter(y=>!gate(x,y)).length
  board.innerHTML='<nav>'+btn('‹ 全部计划','show(3)')+btn('测试报告','report('+k+')')+'<span class="space"></span><small>'+esc(x.created)+'</small></nav>'+
- '<div class="agentHead"><div><strong>'+esc(x.title)+'</strong><p>'+label(x.scope)+'　/　'+esc([x.build,x.env,x.round,'复核人 '+x.owner].join(' · '))+'</p><small>'+esc(x.suites.join('、'))+'</small></div><span class="pill">'+x.status+' · '+(x.source||'未连接执行器')+'</span></div>'+
+ '<div class="agentHead"><div><strong>'+esc(x.title)+'</strong><p>'+label(x.scope)+'　/　'+esc([x.build,x.env,x.round,'复核人 '+x.owner].join(' · '))+'</p><small>'+esc(x.suites.join('、'))+'</small></div><span class="pill">'+esc(x.status)+' · '+esc(x.source||'未连接执行器')+'</span></div>'+
  quickConfig(k)+'<div class="metrics">'+join([['执行项',x.items.length],['检查通过',eligible],[x.source==='外部回传'?'回传通过':'模拟通过',s.ok],['断言失败',s.fail],['阻塞',s.blocked]],a=>'<div><small>'+a[0]+'</small><strong>'+a[1]+'</strong></div>')+'</div>'+
  '<nav>'+btn('导出 AI 任务','dispatchFile('+k+')')+(fresh&&eligible?btn('导入执行结果','readResult('+k+')'):'')+(fresh&&x.items.some(y=>y.reason==='需确认')?btn('复核运行范围','approveItems('+k+')'):'')+'<span class="space"></span>'+
  (running?btn('停止演练','stopRun('+k+')'):fresh?'<select id="scenario"><option>全部匹配</option><option>首条断言失败</option><option>环境不可用</option></select><button class="blue" data-click="simulate('+k+')">▷ 串行演练</button>':s.fail+s.blocked+s.left?btn(x.cfg.chain?'整链复跑':'创建复跑计划','retryRun('+k+')'):'')+'</nav>'+
  '<p class="note">'+(x.source==='外部回传'?'结果由文件导入，仅检查格式与计划匹配，未独立验证来源。':'本地演练使用模拟观察值，不调用模型、不操作真实设备。结果仅用于检查流程。')+'</p>'+
  '<table><thead><tr><th>用例与版本</th><th>模块</th><th>平台</th><th>运行检查</th><th>执行结果</th><th></th></tr></thead><tbody>'+
- join(x.items,(y,j)=>'<tr><td>'+esc(y.c.title)+'<small>'+y.c.id+' · v'+y.c.version+'</small></td><td>'+esc(y.c.module)+'</td><td>'+esc(y.platform)+'</td><td>'+esc(gate(x,y)||'就绪')+'</td><td>'+esc(y.result||'未执行')+'</td><td>'+btn('步骤与证据','evidence('+k+','+j+')')+'</td></tr>')+'</tbody></table>'
+ join(x.items,(y,j)=>'<tr><td>'+esc(y.c.title)+'<small>'+esc(y.c.id)+' · v'+esc(y.c.version)+'</small></td><td>'+esc(y.c.module)+'</td><td>'+esc(y.platform)+'</td><td>'+esc(gate(x,y)||'就绪')+'</td><td>'+esc(y.result||'未执行')+'</td><td>'+btn('步骤与证据','evidence('+k+','+j+')')+'</td></tr>')+'</tbody></table>'
  labelBoardColumns()
+}
+function caseDifference(p){
+ const i=data.findIndex((_,n)=>idOf(n)===p.id)
+ if(i<0)return '原用例已不可用'
+ const before=displayFields(p),now=displayFields(spec(i))
+ const changes=[...new Set([...Object.keys(before),...Object.keys(now)])].filter(key=>before[key]!==now[key])
+ return '执行时 v'+p.version+' · 当前 v'+meta(data[i]).v+(changes.length?' · 变化字段 '+esc(changes.join('、')):' · 内容一致')
 }
 function evidence(k,j){
  const x=current.plans[k],y=x.items[j],p=y.c
- openPanel(p.title,'<div class="agentHead"><strong>'+esc(y.result||'未运行')+'</strong><small>'+esc(y.elapsed??'暂无耗时记录')+'</small></div><p>'+esc(y.inputId?'输入数据 '+y.inputId:'')+' '+esc(y.outputId?'输出数据 '+y.outputId:'')+'</p><small>'+esc([p.id,'v'+p.version,y.platform,x.source||'待执行'].join(' · '))+'</small><p>关联需求　'+esc(p.requirements.join('、')||'无')+'</p><p>前置条件　'+esc(p.precondition||'无')+'</p><p>数据标识　'+esc(p.fixture||'无')+'</p>'+join(p.steps,(z,i)=>'<h3>'+ (i+1)+'　'+esc(z.action)+'</h3><p>预期　'+esc(z.expected)+'</p><p>观察记录　'+esc(y.trace[i]?.actual||'无记录')+'</p>')+'<p>'+esc(y.note||y.reason||'尚无结果')+'</p><h3>运行日志</h3><p>'+esc((y.events||[]).join('\n')||'暂无本地日志')+'</p><small>未连接设备，暂无真实截图与录像。</small>')
+ openPanel(p.title,'<div class="agentHead"><strong>'+esc(y.result||'未运行')+'</strong><small>'+esc(y.elapsed??'暂无耗时记录')+'</small></div><p>'+esc(y.inputId?'输入数据 '+y.inputId:'')+' '+esc(y.outputId?'输出数据 '+y.outputId:'')+'</p><small>'+esc([p.id,'v'+p.version,y.platform,x.source||'待执行'].join(' · '))+'</small><p>'+caseDifference(p)+'</p><p>关联需求　'+esc(p.requirements.join('、')||'无')+'</p><p>前置条件　'+esc(p.precondition||'无')+'</p><p>数据标识　'+esc(p.fixture||'无')+'</p>'+join(p.steps,(z,i)=>'<h3>'+ (i+1)+'　'+esc(z.action)+'</h3><p>预期　'+esc(z.expected)+'</p><p>观察记录　'+esc(y.trace[i]?.actual||'无记录')+'</p>')+'<p>'+esc(y.note||y.reason||'尚无结果')+'</p><h3>运行日志</h3><p>'+esc((y.events||[]).join('\n')||'暂无本地日志')+'</p><small>未连接设备，暂无真实截图与录像。</small>')
 }
 function dispatchFile(k){
  const x=current.plans[k]
@@ -777,7 +1113,7 @@ function approveSelected(k){
  panel.close();runView(k)
 }
 let activeRun=null
-function stopRun(k){const x=current.plans[k];if(activeRun===x){activeRun=null;finishLocal(x);x.status='已停止';runView(k)}}
+function stopRun(k){const x=current.plans[k];if(activeRun===x){activeRun=null;finishLocal(x);x.status='已停止';persist();runView(k)}}
 async function simulate(k){
  const x=current.plans[k],app=current,scenario=root.getElementById('scenario').value
  if(activeRun)return openPanel('已有演练正在运行','请等待当前演练结束。')
@@ -809,7 +1145,7 @@ async function simulate(k){
  if(x.items.length<=20||j%Math.ceil(x.items.length/20)===0)update()
  }
  activeRun=null;finishLocal(x)
- const s=stats(x);x.status=s.blocked?'存在阻塞':s.fail?'存在失败':'演练通过';update()
+ const s=stats(x);x.status=s.blocked?'存在阻塞':s.fail?'存在失败':'演练通过';update();persist(app)
  if(app===current&&pageIndex===4)show(4)
 }
 function retryRun(k){
@@ -817,6 +1153,7 @@ function retryRun(k){
  const items=x.items.filter(y=>x.cfg.chain||y.result!=='通过').map(y=>executionItem(y.c,y.platform))
  addPlan({...x,source:'',round:'复跑 '+(current.plans.length+1),parent:x.uid,items})
  show(3)
+ persist()
  runView(0)
 }
 const columns=['用例标题','优先级','前置条件','操作步骤','预期结果','需求编号','所属模块','执行方式','适用平台','测试数据标识']
@@ -891,7 +1228,7 @@ async function excelRows(buf){
 }
 function importCases(){
  const allowed=groups.map((g,i)=>i&&(!current.children||scope<0||current.dirs[i]===scope)?'<option value="'+i+'" '+(i===group?'selected':'')+'>'+ (current.children?label(current.dirs[i])+' / ':'')+esc(g)+'</option>':'').join('')
- openPanel('批量导入用例','<div id="upload"><nav>导入到 <select id="destination">'+allowed+'</select><span class="space"></span><button id="template">下载 CSV 模板</button></nav><label id="drop"><input type="file" accept=".csv,.xlsx" id="sourceFile"><strong id="filename">点击选择文件，或拖放到这里</strong><small>Excel (.xlsx) 首张工作表或 UTF-8 CSV · 5 MB 以内 · 最多 1000 条</small></label><p>必填：用例标题、所属模块、操作步骤、预期结果。优先级默认 P1，需求编号与平台可用逗号分隔。多步操作和预期分别用 || 分隔，数量须一致。执行方式可填 AI、复核、人工，默认 AI。适用平台：'+esc(platformsFor().join('、'))+'。</p><label>默认模块（仅补充空值或旧模板）<input id="fallbackModule" maxlength="60" placeholder="可选，例如审批流程"></label><small id="matches"></small><p id="summaryText" role="status">同一目录、同一模块内的同名用例会跳过，已有数据不会被覆盖。</p><div id="preview"></div><footer><select id="publish"><option value="draft">保存为草稿</option><option value="review">保存为待评审</option><option value="ready">保存为可用</option></select><span class="space"></span><button class="blue" id="commit" disabled>确认导入</button></footer></div>')
+ openPanel('批量导入用例','<div id="upload"><nav>导入到 <select id="destination">'+allowed+'</select><span class="space"></span><button id="template">下载 CSV 模板</button></nav><label id="drop"><input type="file" accept=".csv,.xlsx" id="sourceFile"><strong id="filename">点击选择文件，或拖放到这里</strong><small>Excel (.xlsx) 首张工作表或 UTF-8 CSV · 5 MB 以内 · 最多 1000 条</small></label><p>必填：用例标题、所属模块、操作步骤、预期结果。优先级默认 P1，需求编号与平台可用逗号分隔。多步操作和预期分别用 || 分隔，数量须一致。执行方式可填 AI、复核、人工，默认 AI。适用平台：'+esc(platformsFor().join('、'))+'。</p><label>默认模块（仅补充空值或旧模板）<input id="fallbackModule" maxlength="60" placeholder="可选，例如审批流程"></label><small id="matches"></small><p id="summaryText" role="status">按目录、模块、标题匹配，文件内重复行只处理一次。</p><label>重复用例<select id="duplicate"><option value="skip">跳过已有用例</option><option value="update">覆盖内容并保留历史版本</option></select></label><div id="preview"></div><footer><select id="publish"><option value="draft">保存为草稿</option><option value="review">保存为待评审</option><option value="ready">保存为可用</option></select><span class="space"></span><button class="blue" id="commit" disabled>确认导入</button></footer></div>')
  const el=id=>panel.querySelector('#'+id),dest=el('destination'),result=el('summaryText'),save=el('commit'),list=el('preview')
  let raw=[],valid=[],seq=0
  const compatible=()=>needs.map((n,i)=>visible(current.info[i].scope,current.dirs?.[+dest.value])?i:-1).filter(i=>i>=0)
@@ -907,7 +1244,8 @@ function importCases(){
   if(missing.length){result.textContent='缺少表头：'+missing.map(i=>columns[i]).join('、');return}
   const dir=+dest.value
   const key=(t,m)=>JSON.stringify([t.trim().toLowerCase(),m.trim().toLowerCase()])
-  const seen=new Set(data.filter(d=>!d[10]&&d[0]===dir).map(d=>key(d[1],d[8])))
+  const seen=new Set()
+  const existing=new Map(data.flatMap((d,i)=>!d[10]&&d[0]===dir?[[key(d[1],d[8]),i]]:[]))
   let html='<table><thead><tr><th>行</th><th>标题</th><th>所属模块</th><th>检查结果</th></tr></thead><tbody>'
   for(const {r,no} of rows){
    let [t,p,c,s,e,ids,m,mode,os,fixture]=columns.map(n=>(r[head.indexOf(n)]||'').trim())
@@ -918,9 +1256,10 @@ function importCases(){
    const platforms=os?[...new Set(os.split(/[,，、;；]+/).map(z=>z.trim()))]:platformsFor()
    const actions=s.split('||').map(z=>z.trim()),expected=e.split('||').map(z=>z.trim())
    const steps=actions.map((v,j)=>[v,expected[j]])
-   let err=!['AI','复核','人工'].includes(mode)?'执行方式仅限 AI、复核、人工':platforms.some(v=>!platformsFor().includes(v))?'适用平台无效':actions.length!==expected.length||steps.some(z=>!z[0]||!z[1])?'步骤与预期须一一对应':!m?'缺少所属模块':m.length>60?'模块名超过 60 字':!t||!s||!e?'缺少必填内容':!/^P[0123]$/.test(p)?'优先级限 P0、P1、P2、P3':indexes.includes(undefined)?'需求不存在或不在当前范围':seen.has(key(t,m))?'目录或文件内重复':''
-   if(!err){valid.push({d:[dir,t,p,'我',c,steps[0][0],steps[0][1]],m,indexes,no,config:{v:1,history:[],steps,platforms,fixture,mode}});seen.add(key(t,m))}
-   html+='<tr><td>'+esc(no)+'</td><td>'+esc(t||'—')+'</td><td>'+esc(m||'—')+'</td><td class="'+(err?'err':'ok')+'">'+(err||mode+' · '+steps.length+' 步 · '+indexes.length+' 个需求')+'</td></tr>'
+   const match=existing.get(key(t,m))
+   let err=!['AI','复核','人工'].includes(mode)?'执行方式仅限 AI、复核、人工':platforms.some(v=>!platformsFor().includes(v))?'适用平台无效':actions.length!==expected.length||steps.some(z=>!z[0]||!z[1])?'步骤与预期须一一对应':!m?'缺少所属模块':m.length>60?'模块名超过 60 字':!t||!s||!e?'缺少必填内容':!/^P[0123]$/.test(p)?'优先级限 P0、P1、P2、P3':indexes.includes(undefined)?'需求不存在或不在当前范围':seen.has(key(t,m))?'文件内重复':match!==undefined&&el('duplicate').value==='skip'?'已有用例，跳过':''
+   if(!err){valid.push({match,d:[dir,t,p,actor,c,steps[0][0],steps[0][1]],m,indexes,no,config:{v:1,history:[],steps,platforms,fixture,mode}});seen.add(key(t,m))}
+   html+='<tr><td>'+esc(no)+'</td><td>'+esc(t||'—')+'</td><td>'+esc(m||'—')+'</td><td class="'+(err?'err':'ok')+'">'+(err||(match===undefined?'新增 · ':'更新 · ')+mode+' · '+steps.length+' 步 · '+indexes.length+' 个需求')+'</td></tr>'
   }
   list.innerHTML=html+'</tbody></table>';result.textContent='共 '+rows.length+' 条　可导入 '+valid.length+' 条　跳过 '+(rows.length-valid.length)+' 条'
   save.disabled=!valid.length;save.textContent='确认导入 '+valid.length+' 条'
@@ -943,7 +1282,7 @@ function importCases(){
   a.href=URL.createObjectURL(new Blob(['\ufeff'+columns.join(',')+'\r\n示例用例（请替换）,P1,已登录,打开首页||进入消息中心,显示工作台||显示消息列表,,工作台,AI,,\r\n'],{type:'text/csv;charset=utf-8'}))
   a.download='Horizon-用例导入模板.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
  }
- el('fallbackModule').oninput=review;dest.onchange=review;review()
+ el('fallbackModule').oninput=review;el('duplicate').onchange=dest.onchange=review;review()
  el('sourceFile').onchange=e=>{read(e.target.files[0]);e.target.value=''}
  el('drop').ondragover=e=>e.preventDefault()
  el('drop').ondrop=e=>{e.preventDefault();read(e.dataTransfer.files[0])}
@@ -952,7 +1291,15 @@ function importCases(){
   save.disabled=true;group=+dest.value
   const draft=el('publish').value==='review'?'待评审':el('publish').value==='draft'
   const batch=createClientUuid().slice(0,8)
-  for(const {d,m,indexes,no,config} of valid){
+  const updates=valid.filter(v=>v.match!==undefined)
+  if(updates.length&&!confirm('更新 '+updates.length+' 条已有用例并保留历史版本？')){save.disabled=false;return}
+  for(const {match,d,m,indexes,no,config} of valid){
+   if(match!==undefined){
+    changeCase(match,'导入更新',row=>{
+     d[3]=row[3];row.splice(0,10,...d,draft,m,{...config,v:row[9].v});links[match]=indexes
+    },'导入批次 '+batch)
+    continue
+   }
    current.owners?.push(current.dirs[group]);data.push([...d,draft,m,config]);links.push(indexes);logCase(data.length-1,'批量导入',el('filename').textContent+' · 第 '+no+' 行 · 批次 '+batch)
   }
   panel.close();selected.clear();modeFilter.value=stateFilter.value=moduleFilter.value=req.value=priority.value=q.value='';show(1)
@@ -976,17 +1323,19 @@ show(1);
 
 // Keep local examples and drafts separate from similarly named board projects.
 function updateProjects(catalog) {
+ if(!ready){catalogPending=catalog;return}
  const local = projects.filter(item => !item.catalogId);
  const existing = new Map(projects.filter(item => item.catalogId).map(item => [item.catalogId, item]));
  const updated = catalog.map(({id, name}) => {
   const item = existing.get(id) ?? emptyProject(name, "1.0", "基础功能", ["Chrome","Edge","Android","iOS","Windows","macOS"]);
   item.catalogId = id;
   item.name = name;
+  if(!saved.has(keyFor(item)))saved.set(keyFor(item),{revision:0,text:pack(item)})
   return item;
  });
  // Never redirect an open editor or a running simulation into a different project.
  if (current?.catalogId && !updated.includes(current) && (panel.open || current.plans.includes(activeRun))) {
-  delete current.catalogId;
+  current.localId="local:"+createClientUuid();delete current.catalogId;
   current.name += "（本地副本）";
   local.push(current);
  }
@@ -996,6 +1345,13 @@ function updateProjects(catalog) {
   const name = !item.catalogId && names.has(item.name) ? item.name + "（本地）" : item.name;
   return new Option(name, name);
  }));
+ if(!projects.length){
+  current=undefined;project.selectedIndex=-1;hub.hidden=true
+  root.querySelector('.case-heading').hidden=true
+  library.hidden=true;board.hidden=false
+  board.innerHTML='<div class="empty-view"><h3>暂无测试项目</h3>'+(can('manage')?btn('新建项目','newProject()'):'请联系管理员创建项目')+'</div>'
+  return
+ }
  const index = projects.indexOf(current);
  project.selectedIndex = index < 0 ? Math.max(0, projects.indexOf(erp)) : index;
  if (index < 0) switchProject();
@@ -1003,7 +1359,7 @@ function updateProjects(catalog) {
 }
 
  const actions = {
-  toggleHub, chooseParent, navigateScope, show, importCases, batchReady, exportCases, folder,
+  more,quickView,changePage,restoreMany,excelExport,restoreVersion,batchEdit,copyAcross,suiteAction,manageTree,toggleHub, chooseParent, navigateScope, show, importCases, batchReady, exportCases, folder,
   filtered, requirement, makePlan, runView, config, report, evidence, dispatchFile, readResult,
   approveItems, approveSelected, simulate, retryRun, stopRun, archiveCase, caseTab,
   switchProject, changeScope, render,
@@ -1015,6 +1371,23 @@ function updateProjects(catalog) {
   editSuite(i){makeSuite([],i);}, copyCase(i){editCase(i,[],true);}
  };
  const controller = new AbortController();
+ function restrict(){
+  if(!ready)return
+  const denied=new Set()
+  const archived=current?.archivedChildren?.includes(scope)
+  if(archived)for(const k of ['importCases','batchReady','selectedSuite','copyCase','archiveCase','editSuite','fromRequirement','suiteAction','restoreVersion','batchEdit','restoreMany','makePlan','simulate','retryRun','folder','copyAcross'])denied.add(k)
+  if(!can('edit'))for(const k of ['importCases','batchReady','selectedSuite','copyCase','archiveCase','editSuite','fromRequirement','suiteAction','copyAcross','restoreVersion','batchEdit','restoreMany'])denied.add(k)
+  if(!can('manage'))for(const k of ['newProject','newChild','folder','manageTree'])denied.add(k)
+  if(!can('execute'))for(const k of ['makePlan','config','readResult','approveItems','approveSelected','simulate','retryRun','stopRun','dispatchFile'])denied.add(k)
+  for(const host of [root,pickerRoot])for(const b of host.querySelectorAll('button[data-click]')){
+   if(denied.has(b.dataset.click.split('(')[0])){b.disabled=true;b.dataset.restricted='yes'}
+   else if(b.dataset.restricted){delete b.dataset.restricted;b.disabled=false}
+  }
+  action.disabled=archived|| (pageIndex===3?!can('execute'):pageIndex!==4&&!can('edit'))
+ }
+ const observer=new MutationObserver(restrict)
+ observer.observe(root,{childList:true,subtree:true})
+ observer.observe(pickerRoot,{childList:true,subtree:true})
  document.addEventListener("click",e=>{if(!e.composedPath().includes(hub))closeHub();},{signal:controller.signal});
  pickerRoot.addEventListener("keydown",e=>{if(e.key==="Escape"&&!pickerEl.hidden){closeHub();trigger.focus();}},{signal:controller.signal});
  function handle(event) {
@@ -1030,10 +1403,19 @@ function updateProjects(catalog) {
  pickerRoot.addEventListener("click",handle,{signal:controller.signal});
  function dispose() {
   activeRun=null;
-  controller.abort();
+  observer.disconnect();controller.abort();
   if(panel.open)panel.close();
   pickerRoot.replaceChildren();
   root.replaceChildren();
+ }
+ if(!examples){
+  loadWorkspaces()
+  const dirty=()=>queueMicrotask(()=>persist())
+  panel.addEventListener('close',dirty,{signal:controller.signal})
+  root.addEventListener('submit',dirty,{capture:true,signal:controller.signal})
+  window.addEventListener('beforeunload',e=>{
+   if(pending.size||failures.size||draftView||activeRun){e.preventDefault();e.returnValue=true}
+  },{signal:controller.signal})
  }
  return { updateProjects, dispose };
 }

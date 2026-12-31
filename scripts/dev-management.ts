@@ -1,3 +1,4 @@
+import { createTestManagementModule } from "../src/testing/module.js";
 import { createOvertimeModule } from "../src/overtime/module.js";
 import { createAiSettingsModule } from "../src/ai-settings/module.js";
 import { AiSettingsService } from "../src/ai-settings/service.js";
@@ -43,12 +44,14 @@ const iris = new IrisSettingsService(new MemoryIrisRepository(), ai, () => repos
 const app = createRelayApplication([
   createAiSettingsModule(new AiSettingsService(new InMemoryAiSettingsRepository(), []), iris,
     new IrisLab(iris, createAiModule({ ai }).service, ai, new InMemoryLogSubmissionRepository())),
-  createSecurityModule(security), createOvertimeModule(), createReleaseTestingModule(repository),
+  createSecurityModule(security), createTestManagementModule(), createOvertimeModule(), createReleaseTestingModule(repository),
   createTaskNotificationModule(repository, new InMemoryNotificationTaskRepository(), { enabled: false }, new InMemoryTestReportRepository()),
   { name: "iris-preview", register: ({ http }) => registerCatalog(http, ".artifacts/iris-preview/releases", loadDeskflowUpdateConfig({}), true) },
 ]).setAuthenticator(security);
 await app.initialize();
-const backend = createRelayServer({ host: "127.0.0.1", port: 8787, dingTalkAccessToken: "", dingTalkSecret: "", timeoutMs: 1000,
+const port = Number(process.argv.find(arg => arg.startsWith("--port="))?.slice(7) ?? 8787);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid preview port");
+const backend = createRelayServer({ host: "127.0.0.1", port, dingTalkAccessToken: "", dingTalkSecret: "", timeoutMs: 1000,
   notificationQueue: { driver: "inline", name: "ui-preview", redisUrl: "redis://127.0.0.1", attempts: 1, backoffMs: 1, workerConcurrency: 1 },
   storage: { driver: "memory", databaseUrl: "postgres://unused" },
 }, app);
@@ -66,7 +69,7 @@ server.on("request", (request, response) => {
   }
   vite.middlewares(request, response, () => { response.writeHead(404); response.end("Not available in isolated UI preview"); });
 });
-server.listen(8787, "127.0.0.1", () => console.log("Management UI: http://127.0.0.1:8787/management (isolated memory data, hot reload)"));
+server.listen(port, "127.0.0.1", () => console.log(`Management UI: http://127.0.0.1:${port}/management (isolated memory data, hot reload)`));
 let stopping = false;
 async function close() {
   if (stopping) return;

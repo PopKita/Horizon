@@ -219,3 +219,11 @@ main { padding: 0; min-width: 0; }
  #caseBody .step-tools { gap:2px; }
  #caseBody .step-tools button { padding:5px 4px; }
 }
+#library th { position:relative; }
+#library th button { font:inherit; background:none; color:inherit; border:0; padding:0; white-space:nowrap; }
+.resizeCol { position:absolute; inset:15% -2px 15% auto; width:7px; cursor:col-resize; touch-action:none; border-right:1px solid #e3e8ef; }
+.resizeCol:hover { border-color:#3267cc; }
+#library td[hidden],#library th[hidden],#batchBar button[hidden] { display:none!important; }
+#library .case-tools input { min-width:0; }
+#panel button:disabled { opacity:.5; cursor:not-allowed; }
+@media(max-width:760px){#library .case-tools {grid-template-columns:minmax(0,1fr) auto auto auto;}}

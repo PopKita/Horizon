@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { exactPath, type ApiResponse } from "../core/http-routes.js";
+import { WorkspaceRepository, saveWorkspace } from "./workspace.js";
+import type { SqlExecutor } from "../storage/database.js";
+import { ApiRequestBodyError, exactPath, type ApiResponse } from "../core/http-routes.js";
 import type { RelayModule } from "../core/module.js";
 import type { DomainEvent } from "../events/types.js";
 import { normalizeTestRun, TestRunValidationError, type TestRunDefaults } from "./normalizer.js";
@@ -132,12 +134,30 @@ const TEST_RUN_SCHEMA = {
 
 export function createTestManagementModule(
   repository: TestRunRepository = new InMemoryTestRunRepository(),
+  database?: SqlExecutor,
 ): RelayModule {
   const service = new TestManagementService(repository);
   return {
     name: "test-management",
     register({ events, capabilities, http }) {
       const cleanups: Array<() => void> = [];
+      const workspaces = new WorkspaceRepository(database);
+      const route = { access: "authenticated" as const, requiredPermissions: ["management:read"], match: exactPath("/api/v1/testing/workspaces") };
+      cleanups.push(http.register({
+        ...route, id: "testing.workspaces.list", method: "GET",
+        handle: async ({ principal }) => ({ status: 200, headers: { "cache-control": "no-store" }, body: {
+          rows: await workspaces.list(), durable: Boolean(database), permissions: principal?.permissions,
+          actor: principal?.displayName || principal?.username || principal?.id, actorId: principal?.id,
+        } }),
+      }), http.register({
+        ...route, id: "testing.workspaces.save", method: "PUT",
+        bodyParser: { maxBytes: 16 * 1024 * 1024, parse(buffer, headers) {
+          if (!String(headers["content-type"]).startsWith("application/json")) throw new ApiRequestBodyError(415, "需要 JSON");
+          try { return JSON.parse(buffer.toString("utf8")) as unknown; }
+          catch { throw new ApiRequestBodyError(400, "JSON 格式错误"); }
+        } },
+        handle: ({ body, principal }) => saveWorkspace(workspaces, body, principal),
+      }));
       cleanups.push(events.subscribe("test_run", async (event) => {
         await service.save(normalizeTestRun(event.payload, defaultsFrom(event)));
       }));

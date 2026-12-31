@@ -32,6 +32,8 @@ npm run dev
 
 ## 文档
 
+- [测试管理配置、权限与数据库迁移](docs/TESTING_WORKSPACE.md)
+
 - [架构、业务规则与运维](ARCHITECTURE.md)
 - [测试交付与发布验证需求基线](REQUIREMENTS.md)
 - [开发与 Agent 协作约定](AGENTS.md)
